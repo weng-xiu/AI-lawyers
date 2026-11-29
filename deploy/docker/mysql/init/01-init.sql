@@ -3220,7 +3220,8 @@ CREATE TABLE `ai_user_evaluation` (
   `update_by` varchar(64) COLLATE utf8mb4_general_ci DEFAULT '' COMMENT '更新者',
   `update_time` datetime DEFAULT NULL COMMENT '更新时间',
   `remark` varchar(500) COLLATE utf8mb4_general_ci DEFAULT NULL COMMENT '备注',
-  PRIMARY KEY (`evaluation_id`)
+  PRIMARY KEY (`evaluation_id`),
+  UNIQUE KEY `uk_eval_consultation_user` (`consultation_id`,`user_id`)
 ) ENGINE=InnoDB AUTO_INCREMENT=1003 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci COMMENT='用户评价表';
 /*!40101 SET character_set_client = @saved_cs_client */;
 

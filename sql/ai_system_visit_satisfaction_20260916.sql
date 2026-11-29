@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS ai_user_evaluation (
   update_time             datetime                             COMMENT '更新时间',
   remark                  varchar(500) DEFAULT NULL           COMMENT '备注',
   PRIMARY KEY (evaluation_id),
+  UNIQUE KEY uk_eval_consultation_user (consultation_id, user_id),
   KEY idx_eval_create_time (create_time),
   KEY idx_eval_user (user_id)
 ) ENGINE=InnoDB AUTO_INCREMENT=1000 DEFAULT CHARSET=utf8mb4 COMMENT='用户评价表（F5 图文咨询满意度归因）';

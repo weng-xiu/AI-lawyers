@@ -742,6 +742,12 @@ call:
     # 签名密钥：生产必须通过环境变量 CALLBACK_SIGN_SECRET 注入 >=32 字节随机串
     sign-secret: ${CALLBACK_SIGN_SECRET:ai-lawyers-callback-dev-secret-change-me-2026}
 
+  # ---------- 外部机构转办回调（F3 跨域来单/回写） ----------
+  collab:
+    sign-enabled: ${COLLAB_SIGN_ENABLED:false}
+    sign-secret: ${COLLAB_SIGN_SECRET:}
+    token: ${COLLAB_TOKEN:}
+
   # ---------- 短信上行回调（W4 退订合规入口） ----------
   sms:
     upstream:

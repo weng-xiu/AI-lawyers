@@ -30,6 +30,11 @@ public class ProductionSecurityGuardTest
         props.put("call.gateway.asterisk.amiPassword", ProductionSecurityGuard.DEFAULT_AMI_PASSWORD);
         props.put("spring.data.redis.password", "");
         props.put("call.outbound.simulateAnswer", "true");
+        props.put("call.callback.sign-enabled", "false");
+        props.put("call.callback.sign-secret", "");
+        props.put("call.collab.sign-enabled", "false");
+        props.put("call.collab.sign-secret", "");
+        props.put("call.collab.token", "");
         props.put("APP_SECRET_KEY", "");
         return props;
     }
@@ -38,17 +43,19 @@ public class ProductionSecurityGuardTest
     public void defaultsProduceAllViolations()
     {
         List<String> violations = ProductionSecurityGuard.findViolations(defaultProps()::get);
-        assertEquals(10, violations.size());
+        assertEquals(12, violations.size());
         assertTrue(violations.get(0).contains("token.secret"));
         assertTrue(violations.get(1).contains("数据库主库密码"));
         assertTrue(violations.get(2).contains("数据库账号"));
         assertTrue(violations.get(3).contains("Druid"));
         assertTrue(violations.get(4).contains("短信上行回调"));
-        assertTrue(violations.get(5).contains("ESL"));
-        assertTrue(violations.get(6).contains("AMI"));
-        assertTrue(violations.get(7).contains("Redis"));
-        assertTrue(violations.get(8).contains("模拟接通"));
-        assertTrue(violations.get(9).contains("APP_SECRET_KEY"));
+        assertTrue(violations.get(5).contains("网关回调签名"));
+        assertTrue(violations.get(6).contains("外部机构转办"));
+        assertTrue(violations.get(7).contains("ESL"));
+        assertTrue(violations.get(8).contains("AMI"));
+        assertTrue(violations.get(9).contains("Redis"));
+        assertTrue(violations.get(10).contains("模拟接通"));
+        assertTrue(violations.get(11).contains("APP_SECRET_KEY"));
     }
 
     /** P3-②：Compose 路径——TOKEN_SECRET 未设置时注入的兜底值必须被拒绝 */
@@ -89,11 +96,17 @@ public class ProductionSecurityGuardTest
     public void smsUpstreamWithoutAuthIsRejected()
     {
         Map<String, String> props = strongBaseProps();
+        props.put("call.callback.sign-enabled", "false");
+        props.put("call.callback.sign-secret", ProductionSecurityGuard.DEFAULT_CALLBACK_SIGN_SECRET);
+        props.remove("call.sms.upstream.token");
         List<String> violations = ProductionSecurityGuard.findViolations(props::get);
-        assertEquals(1, violations.size());
-        assertTrue(violations.get(0).contains("短信上行回调"));
+        assertEquals(2, violations.size());
+        assertTrue(violations.stream().anyMatch(v -> v.contains("短信上行回调")));
+        assertTrue(violations.stream().anyMatch(v -> v.contains("网关回调签名")));
 
         props.put("call.sms.upstream.token", "strong-sms-upstream-token-32bytes");
+        props.put("call.callback.sign-enabled", "true");
+        props.put("call.callback.sign-secret", "strong-callback-sign-secret-32bytes");
         assertTrue(ProductionSecurityGuard.findViolations(props::get).isEmpty());
 
         // 改用签名通道：开关打开 + 强密钥（默认开发密钥不算有效配置）
@@ -119,6 +132,10 @@ public class ProductionSecurityGuardTest
         props.put("call.gateway.asterisk.amiPassword", "Str0ng!Ami#Pass");
         props.put("spring.data.redis.password", "Str0ng!Redis#Pass");
         props.put("call.outbound.simulateAnswer", "false");
+        props.put("call.callback.sign-enabled", "true");
+        props.put("call.callback.sign-secret", "strong-callback-sign-secret-32bytes");
+        props.put("call.collab.sign-enabled", "true");
+        props.put("call.collab.sign-secret", "strong-collab-sign-secret-32bytes");
         props.put("APP_SECRET_KEY", "a-very-strong-app-secret-key-32bytes-0123456789");
         return props;
     }
@@ -205,9 +222,8 @@ public class ProductionSecurityGuardTest
 
         assertTrue(ProductionSecurityGuard.findViolations(props::get).isEmpty());
         List<String> warnings = ProductionSecurityGuard.findWarnings(props::get);
-        assertEquals(2, warnings.size());
+        assertEquals(1, warnings.size());
         assertTrue(warnings.get(0).contains("PBX"));
-        assertTrue(warnings.get(1).contains("CALLBACK_SIGN_SECRET"));
     }
 
     @Test

@@ -53,6 +53,7 @@ public class AiSmsConfigController extends BaseController
     }
 
     @Log(title = "短信通道", businessType = BusinessType.INSERT)
+    @PreAuthorize("@ss.hasPermi('lawyers:smsConfig:add')")
     @PostMapping
     public AjaxResult add(@RequestBody AiSmsConfig config)
     {
@@ -63,6 +64,7 @@ public class AiSmsConfigController extends BaseController
     }
 
     @Log(title = "短信通道", businessType = BusinessType.UPDATE)
+    @PreAuthorize("@ss.hasPermi('lawyers:smsConfig:edit')")
     @PutMapping
     public AjaxResult edit(@RequestBody AiSmsConfig config)
     {
@@ -89,6 +91,7 @@ public class AiSmsConfigController extends BaseController
     }
 
     @Log(title = "短信通道", businessType = BusinessType.DELETE)
+    @PreAuthorize("@ss.hasPermi('lawyers:smsConfig:remove')")
     @DeleteMapping("/{configIds}")
     public AjaxResult remove(@PathVariable Long[] configIds)
     {

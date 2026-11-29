@@ -54,9 +54,11 @@ public class AiSmsConfigControllerPermTest extends AbstractPermMvcTest
         String base = "/lawyers/sms/config";
         protectedEndpoints.add(new Endpoint("lawyers:smsConfig:view", get(base + "/list")));
         protectedEndpoints.add(new Endpoint("lawyers:smsConfig:view", get(base + "/1")));
-        loginOnlyEndpoints.add(post(base).contentType(MediaType.APPLICATION_JSON).content("{}"));
-        loginOnlyEndpoints.add(put(base).contentType(MediaType.APPLICATION_JSON).content("{}"));
-        loginOnlyEndpoints.add(delete(base + "/1"));
+        protectedEndpoints.add(new Endpoint("lawyers:smsConfig:add",
+                post(base).contentType(MediaType.APPLICATION_JSON).content("{}")));
+        protectedEndpoints.add(new Endpoint("lawyers:smsConfig:edit",
+                put(base).contentType(MediaType.APPLICATION_JSON).content("{}")));
+        protectedEndpoints.add(new Endpoint("lawyers:smsConfig:remove", delete(base + "/1")));
         loginOnlyEndpoints.add(get(base + "/enabled"));
     }
 

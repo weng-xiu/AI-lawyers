@@ -158,6 +158,12 @@ PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
         where callee_id = #{calleeId}
     </update>
 
+    <update id="claimAnswered">
+        update ai_outbound_callee
+        set call_status = '2', update_by = #{updateBy}, update_time = sysdate()
+        where callee_id = #{calleeId} and call_status = '1'
+    </update>
+
     <update id="claimCallee">
         update ai_outbound_callee
         set call_status = '1', call_time = sysdate(),

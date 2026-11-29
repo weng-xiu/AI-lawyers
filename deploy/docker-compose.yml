@@ -136,6 +136,9 @@ services:
       # 密钥默认留空：禁止部署产物携带开发默认密钥，未注入时上游签名校验不可用
       CALLBACK_SIGN_ENABLED: ${CALLBACK_SIGN_ENABLED:-false}
       CALLBACK_SIGN_SECRET: ${CALLBACK_SIGN_SECRET:-}
+      COLLAB_SIGN_ENABLED: ${COLLAB_SIGN_ENABLED:-false}
+      COLLAB_SIGN_SECRET: ${COLLAB_SIGN_SECRET:-}
+      COLLAB_TOKEN: ${COLLAB_TOKEN:-}
       # —— 短信上行退订回调（W4：签名/token 任配其一即可；同配时签名优先、token 兜底，任一通过即放行）——
       SMS_UPSTREAM_ENABLED: ${SMS_UPSTREAM_ENABLED:-true}
       SMS_UPSTREAM_TOKEN: ${SMS_UPSTREAM_TOKEN:-}

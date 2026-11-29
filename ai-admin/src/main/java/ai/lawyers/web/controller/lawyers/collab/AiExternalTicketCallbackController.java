@@ -7,6 +7,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -20,6 +21,7 @@ import ai.lawyers.common.utils.StringUtils;
 import ai.lawyers.common.utils.sign.CallbackSignUtils;
 import ai.lawyers.system.domain.lawyers.AiTicketTransfer;
 import ai.lawyers.system.service.lawyers.IAiTicketTransferService;
+import ai.lawyers.web.health.ProductionSecurityGuard;
 
 /**
  * F3 跨域转办对外回调/来单接口（匿名 + 签名 + 幂等 + 频控）。
@@ -51,6 +53,9 @@ public class AiExternalTicketCallbackController extends BaseController
 
     @Autowired(required = false)
     private RedisCache redisCache;
+
+    @Autowired
+    private Environment environment;
 
     @Value("${call.collab.sign-enabled:false}")
     private boolean signEnabled;
@@ -158,6 +163,13 @@ public class AiExternalTicketCallbackController extends BaseController
     {
         if (!signEnabled && StringUtils.isEmpty(collabToken))
         {
+            boolean authRequired = ProductionSecurityGuard.enforcementEnabled(
+                    environment.getActiveProfiles(), environment.getProperty("app.security.guard"));
+            if (authRequired)
+            {
+                log.warn("[F3] 生产环境拒绝未鉴权转办回调 fp={}", fingerprint);
+                return false;
+            }
             log.warn("[F3] 转办回调未配置签名/令牌，生产环境必须设置 call.collab.sign-enabled=true");
             return true;
         }

@@ -144,6 +144,7 @@ if (-not $NoBuild) {
         }
         if ([string]::IsNullOrWhiteSpace($env:DB_USERNAME) -or $env:DB_USERNAME -eq 'root') { $bad += "DB_USERNAME 不得为空或 root" }
         if ($env:CALLBACK_SIGN_ENABLED -ne 'true') { $bad += "CALLBACK_SIGN_ENABLED 必须为 true（P3-⑥）" }
+        if ($env:COLLAB_SIGN_ENABLED -ne 'true' -and [string]::IsNullOrWhiteSpace($env:COLLAB_TOKEN)) { $bad += "COLLAB_SIGN_ENABLED 必须为 true，或配置 COLLAB_TOKEN" }
         if ($env:CALL_OUTBOUND_SIMULATEANSWER -ne 'false') { $bad += "CALL_OUTBOUND_SIMULATEANSWER 必须为 false" }
 
         if ($bad.Count -gt 0) {

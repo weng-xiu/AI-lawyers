@@ -64,6 +64,12 @@ fi
 require CALLBACK_SIGN_SECRET "${CALLBACK_SIGN_SECRET:-}" 32
 reject CALLBACK_SIGN_SECRET "${CALLBACK_SIGN_SECRET:-}" "ai-lawyers-callback-dev-secret-change-me-2026"
 
+if [ "${COLLAB_SIGN_ENABLED:-false}" != "true" ] && [ -z "${COLLAB_TOKEN:-}" ]; then
+  err "外部转办回调未鉴权：COLLAB_SIGN_ENABLED=true 或 COLLAB_TOKEN 须配置其一"
+else
+  ok "外部转办回调鉴权已配置"
+fi
+
 reject ESL_PASSWORD "${ESL_PASSWORD:-}" "ClueCon"
 require ESL_PASSWORD "${ESL_PASSWORD:-}" 12
 reject AMI_PASSWORD "${AMI_PASSWORD:-}" "amp111"

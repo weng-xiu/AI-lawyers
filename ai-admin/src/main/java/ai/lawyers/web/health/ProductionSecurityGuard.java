@@ -152,6 +152,24 @@ public class ProductionSecurityGuard implements ApplicationRunner
                     + "须经 SMS_UPSTREAM_TOKEN 注入，或开启 CALLBACK_SIGN_ENABLED=true 并注入 CALLBACK_SIGN_SECRET");
         }
 
+        boolean callbackSignReady = Boolean.parseBoolean(props.apply("call.callback.sign-enabled"))
+                && !isBlank(props.apply("call.callback.sign-secret"))
+                && !DEFAULT_CALLBACK_SIGN_SECRET.equals(props.apply("call.callback.sign-secret"));
+        if (!callbackSignReady)
+        {
+            violations.add("网关回调签名未启用或密钥无效：须设置 CALLBACK_SIGN_ENABLED=true 和"
+                    + " CALLBACK_SIGN_SECRET >=32 字节随机串");
+        }
+
+        boolean collabSignReady = Boolean.parseBoolean(props.apply("call.collab.sign-enabled"))
+                && !isBlank(props.apply("call.collab.sign-secret"));
+        boolean collabTokenReady = !isBlank(props.apply("call.collab.token"));
+        if (!collabSignReady && !collabTokenReady)
+        {
+            violations.add("外部机构转办回调未鉴权：须配置 call.collab.sign-enabled=true +"
+                    + " call.collab.sign-secret，或配置 call.collab.token");
+        }
+
         // P3-③：FreeSWITCH ESL / Asterisk AMI 网关口令不得沿用内置默认值
         String eslPassword = props.apply("call.gateway.freeswitch.eslPassword");
         if (isBlank(eslPassword) || DEFAULT_ESL_PASSWORD.equals(eslPassword))

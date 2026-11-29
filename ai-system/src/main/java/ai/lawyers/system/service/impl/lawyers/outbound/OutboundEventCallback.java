@@ -96,20 +96,33 @@ public class OutboundEventCallback
 
     private void handleAnswered(Long taskId, AiCallDialLog dialLog, AiOutboundCallee target)
     {
-        // 幂等：仅呼叫中(1)的号码处理接通，已接通/已终态的重复事件直接跳过
-        if (!"1".equals(target.getCallStatus()))
+        // 先原子抢占接通状态；只有抢到状态的线程才能创建话单。
+        if (calleeMapper.claimAnswered(target.getCalleeId(), "outbound-event") != 1)
         {
             log.debug("ANSWERED事件忽略：号码不在呼叫中 taskId={} calleeId={} status={}",
                     taskId, target.getCalleeId(), target.getCallStatus());
             return;
         }
-        AiCallRecord record = finalizer.createCallRecord(taskId, target);
-        AiOutboundCallee upd = new AiOutboundCallee();
-        upd.setCalleeId(target.getCalleeId());
-        upd.setCallStatus("2");
-        upd.setRecordId(record.getRecordId());
-        upd.setUpdateBy("outbound-event");
-        calleeMapper.updateCalleeStatus(upd);
+        AiCallRecord record;
+        try
+        {
+            record = finalizer.createCallRecord(taskId, target);
+        }
+        catch (RuntimeException e)
+        {
+            AiOutboundCallee rollback = new AiOutboundCallee();
+            rollback.setCalleeId(target.getCalleeId());
+            rollback.setCallStatus("1");
+            rollback.setUpdateBy("outbound-event");
+            calleeMapper.updateCalleeStatus(rollback);
+            throw e;
+        }
+        AiOutboundCallee answered = new AiOutboundCallee();
+        answered.setCalleeId(target.getCalleeId());
+        answered.setCallStatus("2");
+        answered.setRecordId(record.getRecordId());
+        answered.setUpdateBy("outbound-event");
+        calleeMapper.updateCalleeStatus(answered);
         // 回写 dialLog.recordId/calleeId，保证后续 HANGUP/FAILED 事件可按 recordId 精确关联
         AiCallDialLog logUpd = new AiCallDialLog();
         logUpd.setLogId(dialLog.getLogId());

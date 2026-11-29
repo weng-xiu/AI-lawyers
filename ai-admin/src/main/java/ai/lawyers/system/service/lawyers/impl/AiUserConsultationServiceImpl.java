@@ -10,6 +10,7 @@ import java.io.File;
 import java.io.IOException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 import ai.lawyers.common.utils.StringUtils;
@@ -421,7 +422,14 @@ public class AiUserConsultationServiceImpl implements IAiUserConsultationService
         evaluation.setEvaluationId(null);
         evaluation.setUserId(SecurityUtils.getUserId());
         evaluation.setCreateTime(new Date());
-        return aiUserEvaluationMapper.insertAiUserEvaluation(evaluation);
+        try
+        {
+            return aiUserEvaluationMapper.insertAiUserEvaluation(evaluation);
+        }
+        catch (DuplicateKeyException e)
+        {
+            throw new ServiceException("该咨询已评价，请勿重复提交");
+        }
     }
 
     /**
@@ -464,10 +472,35 @@ public class AiUserConsultationServiceImpl implements IAiUserConsultationService
         {
             throw new ServiceException("单次最多补充" + MAX_SUPPLEMENT_FILES + "个材料");
         }
+        int estimatedAttachmentBytes = uploads.size() * 64;
+        String prospectiveAttachment = StringUtils.isEmpty(consultation.getAttachments())
+                ? "" : consultation.getAttachments();
+        if (prospectiveAttachment.length() + estimatedAttachmentBytes > MAX_ATTACHMENTS_LENGTH)
+        {
+            throw new ServiceException("附件数量已达上限，请通过人工客服补充材料");
+        }
+        String prospectiveRemark = StringUtils.isEmpty(consultation.getRemark())
+                ? (StringUtils.isEmpty(safeNote) ? "" : safeNote)
+                : (StringUtils.isEmpty(safeNote) ? consultation.getRemark()
+                        : consultation.getRemark() + "；" + safeNote);
+        if (prospectiveRemark.length() > MAX_REMARK_LENGTH)
+        {
+            throw new ServiceException("补充说明累计不能超过" + MAX_REMARK_LENGTH + "个字，请精简后重试");
+        }
 
         String uploaded = saveAttachments(uploads);
-        String mergedAttachments = mergeAttachments(consultation.getAttachments(), uploaded);
-        String mergedRemark = mergeRemark(consultation.getRemark(), safeNote);
+        String mergedAttachments;
+        String mergedRemark;
+        try
+        {
+            mergedAttachments = mergeAttachments(consultation.getAttachments(), uploaded);
+            mergedRemark = mergeRemark(consultation.getRemark(), safeNote);
+        }
+        catch (RuntimeException e)
+        {
+            cleanupUploadedPaths(uploaded);
+            throw e;
+        }
 
         AiUserConsultation update = new AiUserConsultation();
         update.setConsultationId(consultationId);
@@ -483,6 +516,26 @@ public class AiUserConsultationServiceImpl implements IAiUserConsultationService
         update.setUpdateTime(new Date());
         aiUserConsultationMapper.updateAiUserConsultation(update);
         return aiUserConsultationMapper.selectAiUserConsultationById(consultationId);
+    }
+
+    private void cleanupUploadedPaths(String uploadedPaths)
+    {
+        if (StringUtils.isEmpty(uploadedPaths))
+        {
+            return;
+        }
+        for (String relativePath : uploadedPaths.split(","))
+        {
+            if (StringUtils.isEmpty(relativePath))
+            {
+                continue;
+            }
+            File file = new File(filePath + relativePath).getAbsoluteFile();
+            if (file.exists())
+            {
+                file.delete();
+            }
+        }
     }
 
     /**
@@ -507,32 +560,31 @@ public class AiUserConsultationServiceImpl implements IAiUserConsultationService
             return "";
         }
         StringBuilder paths = new StringBuilder();
-        for (MultipartFile file : files)
+        List<File> writtenFiles = new ArrayList<>();
+        try
         {
-            if (file == null || file.isEmpty())
+            for (MultipartFile file : files)
             {
-                continue;
-            }
-            String originalFilename = file.getOriginalFilename();
-            int dot = originalFilename == null ? -1 : originalFilename.lastIndexOf('.');
-            if (dot < 0)
-            {
-                throw new ServiceException("文件名缺少扩展名，仅支持 jpg/jpeg/png/pdf/doc/docx");
-            }
-            String extension = originalFilename.substring(dot).toLowerCase();
-            if (!ALLOWED_EXTENSIONS.contains(extension))
-            {
-                throw new ServiceException("仅支持 jpg/jpeg/png/pdf/doc/docx 格式材料");
-            }
-            if (file.getSize() > MAX_ATTACHMENT_BYTES)
-            {
-                throw new ServiceException("单个附件不能超过10MB");
-            }
-            try
-            {
+                if (file == null || file.isEmpty())
+                {
+                    continue;
+                }
+                String originalFilename = file.getOriginalFilename();
+                int dot = originalFilename == null ? -1 : originalFilename.lastIndexOf('.');
+                if (dot < 0)
+                {
+                    throw new ServiceException("文件名缺少扩展名，仅支持 jpg/jpeg/png/pdf/doc/docx");
+                }
+                String extension = originalFilename.substring(dot).toLowerCase();
+                if (!ALLOWED_EXTENSIONS.contains(extension))
+                {
+                    throw new ServiceException("仅支持 jpg/jpeg/png/pdf/doc/docx 格式材料");
+                }
+                if (file.getSize() > MAX_ATTACHMENT_BYTES)
+                {
+                    throw new ServiceException("单个附件不能超过10MB");
+                }
                 String newFilename = UUID.randomUUID().toString() + extension;
-                // 创建文件目录（取绝对路径：MultipartFile.transferTo 对相对路径会按
-                // Tomcat 临时目录解析，导致 FileNotFoundException，F8 联调修复）
                 File dir = new File(filePath + "/consultation/").getAbsoluteFile();
                 if (!dir.exists() && !dir.mkdirs())
                 {
@@ -540,18 +592,42 @@ public class AiUserConsultationServiceImpl implements IAiUserConsultationService
                 }
                 File destFile = new File(dir, newFilename);
                 file.transferTo(destFile.getAbsoluteFile());
+                writtenFiles.add(destFile);
                 if (paths.length() > 0)
                 {
                     paths.append(",");
                 }
                 paths.append("/consultation/").append(newFilename);
             }
-            catch (IOException e)
-            {
-                throw new ServiceException("文件上传失败: " + e.getMessage());
-            }
+        }
+        catch (IOException e)
+        {
+            cleanupAttachments(writtenFiles);
+            throw new ServiceException("文件上传失败: " + e.getMessage());
+        }
+        catch (RuntimeException e)
+        {
+            cleanupAttachments(writtenFiles);
+            throw e;
         }
         return paths.toString();
+    }
+
+    private void cleanupAttachments(List<File> files)
+    {
+        for (File file : files)
+        {
+            try
+            {
+                if (file != null && file.exists())
+                {
+                    file.delete();
+                }
+            }
+            catch (RuntimeException ignored)
+            {
+            }
+        }
     }
 
     /** 追加附件：保留原附件，合并后受列长度约束 */

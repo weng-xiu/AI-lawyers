@@ -22,6 +22,9 @@ public interface AiOutboundCalleeMapper
 
     public int updateCalleeStatus(AiOutboundCallee aiOutboundCallee);
 
+    /** 原子领取接通状态：仅呼叫中(1)可以置为已接通(2)。 */
+    public int claimAnswered(@Param("calleeId") Long calleeId, @Param("updateBy") String updateBy);
+
     /**
      * 号码原子领取：仅当号码处于待呼叫(0)且到达下次重试时间时抢占置为呼叫中(1)。
      * 多实例/多线程并发扫描时，影响行数=1 表示领取成功，=0 表示已被其他实例领取或未到重试时间。
