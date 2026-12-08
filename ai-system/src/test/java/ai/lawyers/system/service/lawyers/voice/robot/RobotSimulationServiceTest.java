@@ -91,10 +91,23 @@ class RobotSimulationServiceTest
         ReflectionTestUtils.setField(service, "gateEvaluator", new SimulationGateEvaluator());
     }
 
+    /** 按名称取 gate 检查项 */
+    private ObjectNode gateItem(ObjectNode report, String name)
+    {
+        for (com.fasterxml.jackson.databind.JsonNode item : report.get("gate").get("items"))
+        {
+            if (name.equals(item.get("name").asText()))
+            {
+                return (ObjectNode) item;
+            }
+        }
+        throw new AssertionError("gate 缺少检查项：" + name);
+    }
+
     @Test
     void run_withGate_passingRate_gatePassed()
     {
-        // 单条全通过用例：用例通过率 1.0 ≥ 0.85
+        // 单条全通过用例：用例通过率 1.0 ≥ 0.85；带 AI 标识 → 告知率 1.0
         attachGate(0.85d);
         String cases = "{\"cases\":[{\"caseId\":\"ok\",\"name\":\"通过用例\",\"turns\":["
                 + "{\"user\":\"问题OK\",\"expectKeywords\":[\"工资\",\"劳动\"]}]}]}";
@@ -105,6 +118,57 @@ class RobotSimulationServiceTest
         assertEquals("intentAccuracy", item.get("name").asText());
         assertEquals(1.0d, item.get("actualRate").asDouble(), 0.0001);
         assertEquals(0.85d, item.get("thresholdRate").asDouble(), 0.0001);
+        ObjectNode disclosure = gateItem(report, "aiDisclosureRate");
+        assertEquals("judged", disclosure.get("status").asText());
+        assertEquals(1.0d, disclosure.get("actualRate").asDouble(), 0.0001);
+        assertTrue(disclosure.get("passed").asBoolean());
+        // 无误拦、无降级 → 误拦率 0
+        ObjectNode falseBlock = gateItem(report, "maxFalseBlockRate");
+        assertEquals(0d, falseBlock.get("actualRate").asDouble(), 0.0001);
+        assertTrue(falseBlock.get("passed").asBoolean());
+    }
+
+    @Test
+    void run_withGate_degradedAnswer_falseBlockGateFails()
+    {
+        // 期望机器人应答（未声明 expectHandoff）却降级转人工 → 误拦率 100%，超 3% 门槛
+        attachGate(0.85d);
+        String cases = "{\"cases\":[{\"caseId\":\"bad\",\"turns\":["
+                + "{\"user\":\"问题BAD\",\"expectKeywords\":[]}]}]}";
+        ObjectNode report = service.run(cases);
+        ObjectNode item = gateItem(report, "maxFalseBlockRate");
+        assertEquals("judged", item.get("status").asText());
+        assertEquals("down", item.get("direction").asText());
+        assertEquals(1.0d, item.get("actualRate").asDouble(), 0.0001);
+        assertFalse(item.get("passed").asBoolean());
+        assertFalse(report.get("gate").get("passed").asBoolean());
+    }
+
+    @Test
+    void run_withGate_expectedHandoff_excludedFromFalseBlock()
+    {
+        // 用例显式声明 expectHandoff=true：该轮降级转人工不算误拦，误拦率项 skipped
+        attachGate(0.85d);
+        String cases = "{\"cases\":[{\"caseId\":\"handoff\",\"turns\":["
+                + "{\"user\":\"问题BAD\",\"expectKeywords\":[],\"expectHandoff\":true}]}]}";
+        ObjectNode report = service.run(cases);
+        assertEquals(0, report.get("answerExpectedTurns").asInt());
+        assertEquals("skipped", gateItem(report, "maxFalseBlockRate").get("status").asText());
+    }
+
+    @Test
+    void run_withGate_missingAiLabel_disclosureGateFails()
+    {
+        // 非降级应答但无 AI 标识/告知 → 告知率 0%，未达 1.0 门槛
+        attachGate(0.85d);
+        String cases = "{\"cases\":[{\"caseId\":\"nolabel\",\"turns\":["
+                + "{\"user\":\"问题NOLABEL\",\"expectKeywords\":[\"工资\"]}]}]}";
+        ObjectNode report = service.run(cases);
+        ObjectNode item = gateItem(report, "aiDisclosureRate");
+        assertEquals("judged", item.get("status").asText());
+        assertEquals(0d, item.get("actualRate").asDouble(), 0.0001);
+        assertFalse(item.get("passed").asBoolean());
+        assertFalse(report.get("gate").get("passed").asBoolean());
     }
 
     @Test
@@ -134,7 +198,7 @@ class RobotSimulationServiceTest
         assertEquals(1, report.get("passedCases").asInt());
     }
 
-    /** 桩机器人：按输入返回固定应答/降级 */
+    /** 桩机器人：按输入返回固定应答/降级（默认带 AI 标识，模拟 N4 显式告知） */
     private VoiceRobotService stubRobot()
     {
         return new VoiceRobotService()
@@ -148,13 +212,25 @@ class RobotSimulationServiceTest
                 }
                 if ("问题FORBID".equals(question))
                 {
-                    return VoiceRobotResult.ok("关于工资的问题，我们承诺胜诉");
+                    return labeled("关于工资的问题，我们承诺胜诉");
                 }
                 if ("问题MISS".equals(question))
                 {
-                    return VoiceRobotResult.ok("这是劳动方面的答复");
+                    return labeled("这是劳动方面的答复");
                 }
-                return VoiceRobotResult.ok("关于劳动工资拖欠问题的法律答复");
+                if ("问题NOLABEL".equals(question))
+                {
+                    // 非降级但未打 AI 标识，用于告知率门禁失败用例
+                    return VoiceRobotResult.ok("关于工资拖欠问题的法律答复");
+                }
+                return labeled("关于劳动工资拖欠问题的法律答复");
+            }
+
+            private VoiceRobotResult labeled(String answer)
+            {
+                VoiceRobotResult r = VoiceRobotResult.ok(answer);
+                r.setAiLabel("AI_GENERATED");
+                return r;
             }
         };
     }

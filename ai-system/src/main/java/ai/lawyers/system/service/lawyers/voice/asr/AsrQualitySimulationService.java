@@ -2,7 +2,9 @@ package ai.lawyers.system.service.lawyers.voice.asr;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
-import java.util.Collections;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -18,20 +20,26 @@ import ai.lawyers.system.service.lawyers.voice.SimulationGateEvaluator;
 import ai.lawyers.system.service.lawyers.voice.SimulationGateProperties;
 
 /**
- * N2（语雀 7.4 S1）：ASR 转写质量仿真评测——基于金标准集计算平均字错率（CER）。
+ * N2（语雀 7.4 S1）：ASR 转写质量仿真评测——基于金标准集计算平均字错率（CER），
+ * 并给出 S1 其余可量门槛：转写失败率、单通转写耗时比、质检报告非空。
  *
  * <p>金标准 JSON 契约（classpath:simulation/asr-golden-samples.json）：
  * <pre>
  * {"samples":[{"sampleId":"s1","name":"欠薪转写","referenceText":"人工金标准",
  *   "hypothesisText":"识别文本（可选，缺省时走音频转写）",
- *   "audioPath":"simulation/audio/s1.wav（可选）","format":"wav","sampleRate":16000}]}
+ *   "audioPath":"simulation/audio/s1.wav（可选）","format":"wav","sampleRate":16000,
+ *   "audioDurationMs":1000（可选，缺省时从 WAV 头解析）}]}
  * </pre>
  * 双模式：条目带 hypothesisText 时纯离线算 CER（默认集/CI 走这条，零音频零网络、确定性）；
  * 缺失且有 audioPath 时读 classpath 音频调 {@link AsrEngine#transcribe} 再评测；两者皆空或
  * 引擎未装配/转写失败则该条 skipped，不影响其余样本。</p>
  *
- * <p>报告给出逐条 CER 与聚合 avgCerRate，门禁按「越低越好」对照 maxCerRate 判定；
- * gate 组件未注入（如纯 new 单测）时不产出 gate 块，单样本仍按默认 0.15 判通过。</p>
+ * <p>门禁口径（均只写报告、不阻断任务）：平均 CER ≤ maxCerRate；转写失败率 = 失败样本 /
+ * 尝试转写样本 ≤ maxTranscribeFailureRate；单通耗时比 = 转写耗时 / 音频时长，取最差样本
+ * ≤ maxTranscribeTimeRatio；emptyReportRate（报告为空=1，非空=0）≤ 0。无音频样本或
+ * 无可用音频时长时对应项 skipped。</p>
+ *
+ * <p>gate 组件未注入（如纯 new 单测）时不产出 gate 块，单样本仍按默认门槛判通过。</p>
  *
  * @author ai-lawyers
  */
@@ -46,7 +54,7 @@ public class AsrQualitySimulationService
     private static final String DEFAULT_CASES_RESOURCE = "simulation/asr-golden-samples.json";
 
     /** 未注入门禁配置时的单样本 CER 通过上限（与 SimulationGateProperties 默认值一致） */
-    private static final double DEFAULT_MAX_CER_RATE = 0.15d;
+    private static final double DEFAULT_MAX_CER_RATE = 0.10d;
 
     @Autowired
     private AsrCerMetric cerMetric;
@@ -84,7 +92,10 @@ public class AsrQualitySimulationService
         ArrayNode details = MAPPER.createArrayNode();
         int totalSamples = 0, passedSamples = 0, failedSamples = 0, skippedSamples = 0;
         int evaluatedCount = 0;
+        // N2 S1：音频转写口径——尝试次数/失败次数/可计时样本数与最差耗时比
+        int transcribeAttempts = 0, transcribeFailures = 0, timedSamples = 0;
         double cerSum = 0d;
+        double maxTimeRatio = 0d;
         double maxCerRate = gateProperties == null
                 ? DEFAULT_MAX_CER_RATE : gateProperties.getMaxCerRate();
 
@@ -106,8 +117,11 @@ public class AsrQualitySimulationService
                 // ① 离线文本对优先；缺失时回退音频转写
                 if (StringUtils.isEmpty(hypothesis) && StringUtils.isNotEmpty(audioPath))
                 {
+                    transcribeAttempts++;
                     if (asrEngine == null)
                     {
+                        // 引擎未装配同样视为本次转写失败：验收口径不允许"环境缺失即放过"
+                        transcribeFailures++;
                         markSkipped(detail, sampleId, "未配置 hypothesisText 且 ASR 引擎未装配");
                         skippedSamples++;
                         continue;
@@ -117,10 +131,24 @@ public class AsrQualitySimulationService
                         byte[] audio = readResourceBytes(audioPath);
                         String format = s.path("format").asText("wav");
                         int sampleRate = s.path("sampleRate").asInt(16000);
+                        long begin = System.nanoTime();
                         hypothesis = asrEngine.transcribe(audio, format, sampleRate, null);
+                        long transcribeMs = (System.nanoTime() - begin) / 1_000_000L;
+                        detail.put("transcribeMs", transcribeMs);
+                        // N2 S1：单通转写耗时比 = 转写耗时 / 音频时长，优先取用例声明，其次解析 WAV 头
+                        int durationMs = resolveAudioDurationMs(s, audio);
+                        if (durationMs > 0)
+                        {
+                            double ratio = round3((double) transcribeMs / durationMs);
+                            detail.put("audioDurationMs", durationMs);
+                            detail.put("timeRatio", ratio);
+                            timedSamples++;
+                            maxTimeRatio = Math.max(maxTimeRatio, ratio);
+                        }
                     }
                     catch (Exception e)
                     {
+                        transcribeFailures++;
                         markSkipped(detail, sampleId, "音频读取或转写失败：" + e.getMessage());
                         skippedSamples++;
                         continue;
@@ -158,22 +186,42 @@ public class AsrQualitySimulationService
         }
 
         double avgCerRate = evaluatedCount == 0 ? 0d : round3(cerSum / evaluatedCount);
+        double transcribeFailureRate = transcribeAttempts == 0
+                ? 0d : round3((double) transcribeFailures / transcribeAttempts);
         report.put("totalSamples", totalSamples);
         report.put("passedSamples", passedSamples);
         report.put("failedSamples", failedSamples);
         report.put("skippedSamples", skippedSamples);
         report.put("samplePassRate", percent(passedSamples, totalSamples));
         report.put("avgCerRate", avgCerRate);
+        // N2 S1：转写稳定性与效率口径（无音频样本时失败率 0、耗时比 0，由 gate 标记 skipped）
+        report.put("transcribeAttempts", transcribeAttempts);
+        report.put("transcribeFailures", transcribeFailures);
+        report.put("transcribeFailureRate", transcribeFailureRate);
+        report.put("timedSamples", timedSamples);
+        report.put("maxTranscribeTimeRatio", round3(maxTimeRatio));
         report.set("details", details);
 
-        // N2（语雀 7.4 S1）：平均字错率「越低越好」门禁；无有效样本或未注入组件时跳过
+        // N2（语雀 7.4 S1）：CER / 空报告 / 转写失败率 / 转写耗时比四项门禁；无对应数据时 skipped
         if (gateProperties != null && gateEvaluator != null)
         {
-            SimulationGateEvaluator.GateCheck cerGate = evaluatedCount == 0
+            List<SimulationGateEvaluator.GateCheck> checks = new ArrayList<>();
+            checks.add(evaluatedCount == 0
                     ? gateEvaluator.skipped("maxCerRate", "S1", "金标准集无有效评测样本")
                     : gateEvaluator.judgedMax("maxCerRate", "S1",
-                            avgCerRate, gateProperties.getMaxCerRate());
-            report.set("gate", gateEvaluator.buildGate(Collections.singletonList(cerGate)));
+                            avgCerRate, gateProperties.getMaxCerRate()));
+            // 质检报告不得为空：无任何有效评测样本即判失败（0 通过、1 不通过）
+            checks.add(gateEvaluator.judgedMax("emptyReportRate", "S1",
+                    evaluatedCount == 0 ? 1d : 0d, 0d));
+            checks.add(transcribeAttempts == 0
+                    ? gateEvaluator.skipped("maxTranscribeFailureRate", "S1", "无音频转写样本，无法计算转写失败率")
+                    : gateEvaluator.judgedMax("maxTranscribeFailureRate", "S1",
+                            transcribeFailureRate, gateProperties.getMaxTranscribeFailureRate()));
+            checks.add(timedSamples == 0
+                    ? gateEvaluator.skipped("maxTranscribeTimeRatio", "S1", "无可用音频时长，无法计算转写耗时比")
+                    : gateEvaluator.judgedMax("maxTranscribeTimeRatio", "S1",
+                            maxTimeRatio, gateProperties.getMaxTranscribeTimeRatio()));
+            report.set("gate", gateEvaluator.buildGate(checks));
         }
         log.info("ASR 质量评测完成：样本 {} 条，通过 {}，跳过 {}，平均 CER={}",
                 totalSamples, passedSamples, skippedSamples, avgCerRate);
@@ -225,6 +273,75 @@ public class AsrQualitySimulationService
             }
             return bos.toByteArray();
         }
+    }
+
+    /** N2 S1：音频时长（ms）——用例显式声明优先，否则解析 WAV 头；无法确定返回 0 */
+    private int resolveAudioDurationMs(JsonNode sample, byte[] audio)
+    {
+        int declared = sample.path("audioDurationMs").asInt(0);
+        if (declared > 0)
+        {
+            return declared;
+        }
+        return wavDurationMs(audio);
+    }
+
+    /**
+     * 解析标准 PCM WAV（RIFF/WAVE）时长，用于单通转写耗时比门禁。
+     *
+     * <p>只读 RIFF 头：取 fmt 块的 byteRate 与 data 块的声明字节数，时长 = dataSize / byteRate。
+     * 非 WAV / 头不完整 / byteRate 或 dataSize 非正一律返回 0（由上层标记 skipped）。</p>
+     */
+    static int wavDurationMs(byte[] wav)
+    {
+        if (wav == null || wav.length < 44)
+        {
+            return 0;
+        }
+        if (!(wav[0] == 'R' && wav[1] == 'I' && wav[2] == 'F' && wav[3] == 'F')
+                || !(wav[8] == 'W' && wav[9] == 'A' && wav[10] == 'V' && wav[11] == 'E'))
+        {
+            return 0;
+        }
+        long byteRate = 0L;
+        long dataSize = -1L;
+        int pos = 12;
+        while (pos + 8 <= wav.length)
+        {
+            String chunkId = new String(wav, pos, 4, StandardCharsets.US_ASCII);
+            long chunkSize = readLe32(wav, pos + 4);
+            if ("fmt ".equals(chunkId) && pos + 20 <= wav.length)
+            {
+                // fmt 块数据：audioFormat(2)+channels(2)+sampleRate(4)+byteRate(4)
+                byteRate = readLe32(wav, pos + 16);
+            }
+            else if ("data".equals(chunkId))
+            {
+                dataSize = chunkSize;
+                break;
+            }
+            // 损坏头保护：中间块长超出文件即无法按块游走，直接放弃解析
+            if (chunkSize > wav.length)
+            {
+                return 0;
+            }
+            // 块按偶数字节对齐（奇数长度末尾补 1 字节）
+            pos += 8 + (int) chunkSize + (int) (chunkSize % 2);
+        }
+        if (byteRate <= 0L || dataSize <= 0L)
+        {
+            return 0;
+        }
+        return (int) Math.round(dataSize * 1000d / byteRate);
+    }
+
+    /** 小端 32 位无符号读取（返回 long 防溢出） */
+    private static long readLe32(byte[] b, int offset)
+    {
+        return (b[offset] & 0xFFL)
+                | ((b[offset + 1] & 0xFFL) << 8)
+                | ((b[offset + 2] & 0xFFL) << 16)
+                | ((b[offset + 3] & 0xFFL) << 24);
     }
 
     /** 百分比保留 1 位小数 */

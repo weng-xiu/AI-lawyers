@@ -5,16 +5,21 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import ai.lawyers.system.service.lawyers.voice.SimulationGateEvaluator;
 import ai.lawyers.system.service.lawyers.voice.SimulationGateProperties;
 
 /**
  * {@link AsrQualitySimulationService} 单测：双模式金标准、CER 聚合、skipped 边界、
- * 「越低越好」门禁与 null 守卫。纯 JUnit5 + 桩 AsrEngine，不触网、不依赖真实音频。
+ * 「越低越好」门禁（CER / 空报告 / 转写失败率 / 转写耗时比）与 null 守卫。
+ * 纯 JUnit5 + 桩 AsrEngine，不触网、不依赖真实音频。
  */
 class AsrQualitySimulationServiceTest
 {
@@ -28,7 +33,7 @@ class AsrQualitySimulationServiceTest
         // asrEngine / gate 组件默认不注入，由各用例按需装配
     }
 
-    /** 注入门禁组件（默认 maxCerRate=0.15） */
+    /** 注入门禁组件（默认 maxCerRate=0.10、失败率 0.02、耗时比 0.10） */
     private void attachGate()
     {
         ReflectionTestUtils.setField(service, "gateProperties", new SimulationGateProperties());
@@ -41,6 +46,36 @@ class AsrQualitySimulationServiceTest
         ReflectionTestUtils.setField(service, "asrEngine",
                 (ai.lawyers.system.service.lawyers.voice.AsrEngine)
                         (audio, format, sampleRate, options) -> transcript);
+    }
+
+    /** 桩 ASR 引擎：固定睡眠后返回文本，用于转写耗时比门禁 */
+    private void attachSlowEngine(String transcript, long sleepMs)
+    {
+        ReflectionTestUtils.setField(service, "asrEngine",
+                (ai.lawyers.system.service.lawyers.voice.AsrEngine) (audio, format, sampleRate, options) -> {
+                    try
+                    {
+                        Thread.sleep(sleepMs);
+                    }
+                    catch (InterruptedException e)
+                    {
+                        Thread.currentThread().interrupt();
+                    }
+                    return transcript;
+                });
+    }
+
+    /** 按名称取 gate 检查项 */
+    private ObjectNode gateItem(ObjectNode report, String name)
+    {
+        for (JsonNode item : report.get("gate").get("items"))
+        {
+            if (name.equals(item.get("name").asText()))
+            {
+                return (ObjectNode) item;
+            }
+        }
+        throw new AssertionError("gate 缺少检查项：" + name);
     }
 
     @Test
@@ -101,32 +136,37 @@ class AsrQualitySimulationServiceTest
     }
 
     @Test
-    void run_emptySamples_zeroReportAndGateSkipped()
+    void run_emptySamples_emptyReportGateFails()
     {
         attachGate();
         ObjectNode report = service.run("{\"samples\":[]}");
         assertEquals(0, report.get("totalSamples").asInt());
         assertEquals(0d, report.get("avgCerRate").asDouble(), 0.0001);
-        ObjectNode gate = (ObjectNode) report.get("gate");
-        assertEquals("skipped", gate.get("items").get(0).get("status").asText());
-        assertTrue(gate.get("passed").asBoolean());
+        // 无有效评测样本：CER 项 skipped，但空报告项判失败
+        assertEquals("skipped", gateItem(report, "maxCerRate").get("status").asText());
+        ObjectNode emptyReport = gateItem(report, "emptyReportRate");
+        assertEquals("judged", emptyReport.get("status").asText());
+        assertFalse(emptyReport.get("passed").asBoolean());
+        assertFalse(report.get("gate").get("passed").asBoolean());
     }
 
     @Test
     void run_withGate_passingCer_gatePassed()
     {
         attachGate();
-        // ref 7 字仅末段 1 字替换（资→次）：cer=1/7≈0.143 ≤ 0.15，judged 且 direction=down
-        String json = "{\"samples\":[{\"sampleId\":\"a\",\"referenceText\":\"老板拖欠工资了\","
-                + "\"hypothesisText\":\"老板拖欠工次了\"}]}";
-        ObjectNode gate = (ObjectNode) service.run(json).get("gate");
-        ObjectNode item = (ObjectNode) gate.get("items").get(0);
-        assertEquals("maxCerRate", item.get("name").asText());
-        assertEquals("judged", item.get("status").asText());
-        assertEquals("down", item.get("direction").asText());
-        assertEquals(0.15d, item.get("thresholdRate").asDouble(), 0.0001);
-        assertTrue(item.get("passed").asBoolean());
-        assertTrue(gate.get("passed").asBoolean());
+        // ref 10 字仅末段 1 字替换（资→次）：cer=0.1 ≤ 0.10，judged 且 direction=down
+        String json = "{\"samples\":[{\"sampleId\":\"a\",\"referenceText\":\"老板拖欠我三个月工资\","
+                + "\"hypothesisText\":\"老板拖欠我三个月工次\"}]}";
+        ObjectNode report = service.run(json);
+        ObjectNode cerItem = gateItem(report, "maxCerRate");
+        assertEquals("judged", cerItem.get("status").asText());
+        assertEquals("down", cerItem.get("direction").asText());
+        assertEquals(0.10d, cerItem.get("thresholdRate").asDouble(), 0.0001);
+        assertTrue(cerItem.get("passed").asBoolean());
+        // 纯文本样本不产生转写尝试与耗时数据 → 两项 skipped，不拖累总判定
+        assertEquals("skipped", gateItem(report, "maxTranscribeFailureRate").get("status").asText());
+        assertEquals("skipped", gateItem(report, "maxTranscribeTimeRatio").get("status").asText());
+        assertTrue(report.get("gate").get("passed").asBoolean());
     }
 
     @Test
@@ -135,17 +175,101 @@ class AsrQualitySimulationServiceTest
         attachGate();
         String json = "{\"samples\":[{\"sampleId\":\"a\",\"referenceText\":\"工资\","
                 + "\"hypothesisText\":\"工某某\"}]}";
-        ObjectNode gate = (ObjectNode) service.run(json).get("gate");
-        ObjectNode item = (ObjectNode) gate.get("items").get(0);
+        ObjectNode report = service.run(json);
+        ObjectNode item = gateItem(report, "maxCerRate");
         assertEquals("judged", item.get("status").asText());
         assertFalse(item.get("passed").asBoolean());
-        assertFalse(gate.get("passed").asBoolean());
+        assertFalse(report.get("gate").get("passed").asBoolean());
+    }
+
+    @Test
+    void run_audioTranscribeFailure_countsFailureRateAndGateFails()
+    {
+        // 音频分支转写抛异常：尝试 1 次失败 1 次，失败率 100% 远超 2% 门槛
+        attachGate();
+        ReflectionTestUtils.setField(service, "asrEngine",
+                (ai.lawyers.system.service.lawyers.voice.AsrEngine) (audio, format, sampleRate, options) -> {
+                    throw new IllegalStateException("engine down");
+                });
+        String json = "{\"samples\":[{\"sampleId\":\"a\",\"referenceText\":\"工资\","
+                + "\"audioPath\":\"simulation/asr-golden-samples.json\"}]}";
+        ObjectNode report = service.run(json);
+        assertEquals(1, report.get("transcribeAttempts").asInt());
+        assertEquals(1, report.get("transcribeFailures").asInt());
+        assertEquals(1.0d, report.get("transcribeFailureRate").asDouble(), 0.0001);
+        ObjectNode item = gateItem(report, "maxTranscribeFailureRate");
+        assertEquals("judged", item.get("status").asText());
+        assertFalse(item.get("passed").asBoolean());
+        assertFalse(report.get("gate").get("passed").asBoolean());
+    }
+
+    @Test
+    void run_audioWithoutEngine_countsAsTranscribeFailure()
+    {
+        // 引擎未装配同样计入失败：验收不允许"环境缺失即放过"
+        attachGate();
+        String json = "{\"samples\":[{\"sampleId\":\"a\",\"referenceText\":\"工资\","
+                + "\"audioPath\":\"simulation/asr-golden-samples.json\"}]}";
+        ObjectNode report = service.run(json);
+        assertEquals(1, report.get("transcribeAttempts").asInt());
+        assertEquals(1, report.get("transcribeFailures").asInt());
+        assertFalse(gateItem(report, "maxTranscribeFailureRate").get("passed").asBoolean());
+    }
+
+    @Test
+    void run_audioTimedSample_timeRatioGateFails()
+    {
+        // 音频声明时长 10ms、转写耗时约 50ms → 耗时比约 5，远超 1/10 门槛
+        attachGate();
+        attachSlowEngine("老板拖欠工资", 50L);
+        String json = "{\"samples\":[{\"sampleId\":\"a\",\"referenceText\":\"老板拖欠工资\","
+                + "\"audioPath\":\"simulation/asr-golden-samples.json\",\"audioDurationMs\":10}]}";
+        ObjectNode report = service.run(json);
+        assertEquals(1, report.get("timedSamples").asInt());
+        assertTrue(report.get("maxTranscribeTimeRatio").asDouble() > 0.10d);
+        ObjectNode item = gateItem(report, "maxTranscribeTimeRatio");
+        assertEquals("judged", item.get("status").asText());
+        assertEquals("down", item.get("direction").asText());
+        assertFalse(item.get("passed").asBoolean());
+    }
+
+    @Test
+    void wavDurationMs_parsesStandardPcmHeader()
+    {
+        // byteRate=32000B/s、data=32000B → 时长 1000ms
+        assertEquals(1000, AsrQualitySimulationService.wavDurationMs(wavHeader(32000, 32000)));
+        // 半秒：data=16000B
+        assertEquals(500, AsrQualitySimulationService.wavDurationMs(wavHeader(32000, 16000)));
+        // 非 WAV / 过短 / data 为 0 一律返回 0
+        assertEquals(0, AsrQualitySimulationService.wavDurationMs(new byte[] {1, 2, 3}));
+        assertEquals(0, AsrQualitySimulationService.wavDurationMs(null));
+        assertEquals(0, AsrQualitySimulationService.wavDurationMs(wavHeader(32000, 0)));
+    }
+
+    /** 构造 44 字节标准 PCM WAV 头（不含音频数据） */
+    private static byte[] wavHeader(int byteRate, int dataSize)
+    {
+        ByteBuffer b = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN);
+        b.put("RIFF".getBytes(StandardCharsets.US_ASCII));
+        b.putInt(36 + dataSize);
+        b.put("WAVE".getBytes(StandardCharsets.US_ASCII));
+        b.put("fmt ".getBytes(StandardCharsets.US_ASCII));
+        b.putInt(16);
+        b.putShort((short) 1);
+        b.putShort((short) 1);
+        b.putInt(16000);
+        b.putInt(byteRate);
+        b.putShort((short) 2);
+        b.putShort((short) 16);
+        b.put("data".getBytes(StandardCharsets.US_ASCII));
+        b.putInt(dataSize);
+        return b.array();
     }
 
     @Test
     void run_withoutGate_noGateNode()
     {
-        // 不注入门禁组件：无 gate 节点，单样本仍按默认 0.15 判通过
+        // 不注入门禁组件：无 gate 节点，单样本仍按默认 0.10 判通过
         String json = "{\"samples\":[{\"sampleId\":\"a\",\"referenceText\":\"老板拖欠工资\","
                 + "\"hypothesisText\":\"老板拖欠工资\"}]}";
         ObjectNode report = service.run(json);
@@ -156,11 +280,11 @@ class AsrQualitySimulationServiceTest
     @Test
     void run_defaultGoldenResource_smokeWithinThreshold()
     {
-        // 加载 classpath 默认金标准集：纯文本对、不读音频不联网，平均 CER 应在 0.15 内
+        // 加载 classpath 默认金标准集：纯文本对、不读音频不联网，平均 CER 应在 0.10 内
         ObjectNode report = service.run(null);
         assertEquals(5, report.get("totalSamples").asInt());
         assertEquals(0, report.get("skippedSamples").asInt());
-        assertTrue(report.get("avgCerRate").asDouble() <= 0.15d,
-                "默认金标准集平均 CER 应不高于 0.15，实际=" + report.get("avgCerRate"));
+        assertTrue(report.get("avgCerRate").asDouble() <= 0.10d,
+                "默认金标准集平均 CER 应不高于 0.10，实际=" + report.get("avgCerRate"));
     }
 }

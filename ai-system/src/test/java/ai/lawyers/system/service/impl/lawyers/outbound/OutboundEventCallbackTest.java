@@ -131,6 +131,8 @@ class OutboundEventCallbackTest
         AiOutboundTask task = new AiOutboundTask();
         when(dialLogMapper.selectByCallUuid(UUID)).thenReturn(dialLog);
         when(calleeMapper.selectAiOutboundCalleeByCalleeId(CALLEE_ID)).thenReturn(target);
+        // 模拟原子抢占接通成功（仅呼叫中 status=1 可抢占，影响行数=1 才继续建话单）
+        when(calleeMapper.claimAnswered(CALLEE_ID, "outbound-event")).thenReturn(1);
         when(finalizer.createCallRecord(TASK_ID, target)).thenReturn(record);
         when(taskService.selectAiOutboundTaskByTaskId(TASK_ID)).thenReturn(task);
 
@@ -160,10 +162,13 @@ class OutboundEventCallbackTest
     {
         when(dialLogMapper.selectByCallUuid(UUID)).thenReturn(dialLog(TASK_ID, CALLEE_ID));
         when(calleeMapper.selectAiOutboundCalleeByCalleeId(CALLEE_ID)).thenReturn(callee(CALLEE_ID, "2"));
+        // 号码已接通(status=2)，原子抢占影响行数=0，必须幂等跳过、不重复建单也不回写状态
+        when(calleeMapper.claimAnswered(CALLEE_ID, "outbound-event")).thenReturn(0);
 
         callback.handle(UUID, "ANSWERED", Collections.emptyMap());
 
         verify(finalizer, never()).createCallRecord(any(), any());
+        verify(calleeMapper, never()).updateCalleeStatus(any());
         verifyNoInteractions(metrics);
     }
 
@@ -177,6 +182,8 @@ class OutboundEventCallbackTest
         record.setRecordId(90L);
         when(dialLogMapper.selectByCallUuid(UUID)).thenReturn(dialLog);
         when(calleeMapper.selectAiOutboundCalleeByCalleeId(CALLEE_ID)).thenReturn(target);
+        // 模拟原子抢占接通成功（影响行数=1），后续建话单与状态回写才会执行
+        when(calleeMapper.claimAnswered(CALLEE_ID, "outbound-event")).thenReturn(1);
         when(finalizer.createCallRecord(TASK_ID, target)).thenReturn(record);
 
         callback.handle(UUID, "ANSWERED", Collections.emptyMap());
@@ -318,6 +325,8 @@ class OutboundEventCallbackTest
         record.setRecordId(66L);
         when(dialLogMapper.selectByCallUuid(UUID)).thenReturn(dialLog);
         when(calleeMapper.selectAiOutboundCalleeByTaskId(TASK_ID)).thenReturn(Arrays.asList(connected, dialing));
+        // 回退选中呼叫中(1)的 dialing（calleeId=22），模拟其原子抢占接通成功
+        when(calleeMapper.claimAnswered(22L, "outbound-event")).thenReturn(1);
         when(finalizer.createCallRecord(TASK_ID, dialing)).thenReturn(record);
 
         callback.handle(UUID, "ANSWERED", Collections.emptyMap());

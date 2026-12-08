@@ -17,6 +17,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.core.env.Environment;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -46,6 +47,14 @@ class AiExternalTicketCallbackControllerTest
 
     @Mock
     private ValueOperations<String, Object> valueOperations;
+
+    /**
+     * 80fd86c 起控制器注入 Environment 用于生产环境鉴权强制判定；
+     * 不做 stub 时 getActiveProfiles()/getProperty() 均返回 null，
+     * ProductionSecurityGuard.enforcementEnabled(null, null) 按非生产放行，契合本类用例语义。
+     */
+    @Mock
+    private Environment environment;
 
     @InjectMocks
     private AiExternalTicketCallbackController controller;

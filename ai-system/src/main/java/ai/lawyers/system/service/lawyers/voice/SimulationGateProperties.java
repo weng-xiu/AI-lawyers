@@ -6,10 +6,10 @@ import org.springframework.stereotype.Component;
 /**
  * N2（语雀 7.4）：仿真评测灰度准入门禁阈值（application.yml 的 ai.simulation.gate 前缀）。
  *
- * <p>三阶段量化门槛中，当前仿真链路已有数据可量的两项先做配置化判定：
- * S3 机器人意图准确率、S2 Copilot 法条命中率；S2 工单有用率因仿真尚无对应检查点，
- * 仅预留阈值字段、本次不参与判定（待工单检查点切片启用）。所有比率为 0~1 量纲，
- * setter 钳制到 [0,1]，非法配置不会放大成异常值。</p>
+ * <p>按语雀 7.4 三阶段量化门槛逐项配置化，覆盖 S1 质检离线转写（CER / 转写失败率 /
+ * 转写耗时比）、S2 Copilot（法条命中率 / 工单有用率）、S3 机器人分流（意图准确率 /
+ * 误拦率 / AI 显式告知率）。所有比率为 0~1 量纲，setter 钳制到 [0,1]，
+ * 非法配置不会放大成异常值；门槛只写仿真报告、不阻断任务。</p>
  *
  * <pre>
  * ai:
@@ -18,6 +18,11 @@ import org.springframework.stereotype.Component;
  *       intent-accuracy: 0.85
  *       law-hit-rate: 0.70
  *       ticket-useful-rate: 0.60
+ *       max-cer-rate: 0.10
+ *       max-transcribe-failure-rate: 0.02
+ *       max-transcribe-time-ratio: 0.10
+ *       max-false-block-rate: 0.03
+ *       ai-disclosure-rate: 1.0
  * </pre>
  *
  * @author ai-lawyers
@@ -32,11 +37,23 @@ public class SimulationGateProperties
     /** S2（语雀 7.4 第二阶段）：Copilot 法条推荐命中率门槛，默认 0.70 */
     private double lawHitRate = 0.70d;
 
-    /** S2：相似工单 Top3 有用率门槛（预留，当前仿真无工单检查点，不参与判定），默认 0.60 */
+    /** S2：相似工单 Top3 有用率门槛，默认 0.60 */
     private double ticketUsefulRate = 0.60d;
 
-    /** S1（语雀 7.4 第一阶段）：ASR 转写平均字错率（CER）上限，越低越好，默认 0.15 */
-    private double maxCerRate = 0.15d;
+    /** S1（语雀 7.4 第一阶段）：ASR 转写平均字错率（CER）上限，越低越好，默认 0.10 */
+    private double maxCerRate = 0.10d;
+
+    /** S1：转写失败率上限（失败样本/尝试转写样本），越低越好，默认 0.02 */
+    private double maxTranscribeFailureRate = 0.02d;
+
+    /** S1：单通转写耗时与音频时长之比上限（≤1/10 音频时长），越低越好，默认 0.10 */
+    private double maxTranscribeTimeRatio = 0.10d;
+
+    /** S3（语雀 7.4 第三阶段）：误拦率上限（本可机器人应答却转人工），默认 0.03 */
+    private double maxFalseBlockRate = 0.03d;
+
+    /** S3：AI 显式告知率下限（每通均须告知"AI 服务"），默认 1.0 */
+    private double aiDisclosureRate = 1.0d;
 
     public double getIntentAccuracy()
     {
@@ -76,6 +93,46 @@ public class SimulationGateProperties
     public void setMaxCerRate(double maxCerRate)
     {
         this.maxCerRate = clamp(maxCerRate);
+    }
+
+    public double getMaxTranscribeFailureRate()
+    {
+        return maxTranscribeFailureRate;
+    }
+
+    public void setMaxTranscribeFailureRate(double maxTranscribeFailureRate)
+    {
+        this.maxTranscribeFailureRate = clamp(maxTranscribeFailureRate);
+    }
+
+    public double getMaxTranscribeTimeRatio()
+    {
+        return maxTranscribeTimeRatio;
+    }
+
+    public void setMaxTranscribeTimeRatio(double maxTranscribeTimeRatio)
+    {
+        this.maxTranscribeTimeRatio = clamp(maxTranscribeTimeRatio);
+    }
+
+    public double getMaxFalseBlockRate()
+    {
+        return maxFalseBlockRate;
+    }
+
+    public void setMaxFalseBlockRate(double maxFalseBlockRate)
+    {
+        this.maxFalseBlockRate = clamp(maxFalseBlockRate);
+    }
+
+    public double getAiDisclosureRate()
+    {
+        return aiDisclosureRate;
+    }
+
+    public void setAiDisclosureRate(double aiDisclosureRate)
+    {
+        this.aiDisclosureRate = clamp(aiDisclosureRate);
     }
 
     /** 比率钳制到 [0,1]，容错非法配置 */

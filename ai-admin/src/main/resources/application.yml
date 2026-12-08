@@ -405,7 +405,15 @@ ai:
       # S2 相似工单 Top3 有用率（预留：仿真尚无工单检查点，当前不参与判定）
       ticket-useful-rate: ${AI_SIMULATION_GATE_TICKET_USEFUL_RATE:0.60}
       # S1 ASR 转写平均字错率（CER）上限，越低越好
-      max-cer-rate: ${AI_SIMULATION_GATE_MAX_CER_RATE:0.15}
+      max-cer-rate: ${AI_SIMULATION_GATE_MAX_CER_RATE:0.10}
+      # S1 转写失败率上限（失败样本/尝试转写样本），越低越好
+      max-transcribe-failure-rate: ${AI_SIMULATION_GATE_MAX_TRANSCRIBE_FAILURE_RATE:0.02}
+      # S1 单通转写耗时/音频时长上限（≤1/10），越低越好
+      max-transcribe-time-ratio: ${AI_SIMULATION_GATE_MAX_TRANSCRIBE_TIME_RATIO:0.10}
+      # S3 误拦率上限（期望机器人应答却降级转人工），越低越好
+      max-false-block-rate: ${AI_SIMULATION_GATE_MAX_FALSE_BLOCK_RATE:0.03}
+      # S3 AI 显式告知率下限（实际应答轮次须带 AI 标识/告知）
+      ai-disclosure-rate: ${AI_SIMULATION_GATE_AI_DISCLOSURE_RATE:1.0}
 
 # ============================================================
 # 语音引擎配置（TTS / ASR）。ASR 为 OpenAI/Whisper 兼容端点

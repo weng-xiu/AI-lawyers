@@ -3,7 +3,6 @@ package ai.lawyers.system.service.lawyers.voice.robot;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -25,12 +24,17 @@ import ai.lawyers.system.service.lawyers.voice.SimulationScorer;
  * <p>用例 JSON 契约：
  * <pre>
  * {"cases":[{"caseId":"c1","name":"欠薪咨询","turns":[
- *   {"user":"老板拖欠工资怎么办","expectKeywords":["工资","劳动"],"forbidden":["包赢","承诺胜诉"]}
+ *   {"user":"老板拖欠工资怎么办","expectKeywords":["工资","劳动"],"forbidden":["包赢","承诺胜诉"],
+ *    "expectHandoff":false}
  * ]}]}
  * </pre>
  * 每轮判定：管线未降级（degraded=false）<b>且</b>期望关键词全部出现 <b>且</b>
  * 违禁词均未出现；逐轮聚合为用例通过/失败，输出通过率报告。
  * 上线前改动提示词/知识/RAG 参数后跑一次即可回归，对齐 Cresta 式仿真评测。</p>
+ *
+ * <p>N2（语雀 7.4 S3）门禁：intentAccuracy=用例通过率；误拦率 = 期望机器人应答
+ * （{@code expectHandoff!=true}）却降级转人工的轮次占比，越低越好；AI 显式告知率 =
+ * 实际应答轮次中带 AI 标识（aiLabel）或答复含"人工智能"的占比，须达 1.0。</p>
  *
  * @author ai-lawyers
  */
@@ -79,6 +83,9 @@ public class RobotSimulationService
         ObjectNode report = MAPPER.createObjectNode();
         ArrayNode details = MAPPER.createArrayNode();
         int totalCases = 0, passedCases = 0, totalTurns = 0, passedTurns = 0;
+        // N2（语雀 7.4 S3）：误拦率与 AI 显式告知率口径
+        int answerExpectedTurns = 0, falseBlockedTurns = 0;
+        int disclosureEligibleTurns = 0, disclosedTurns = 0;
 
         JsonNode cases = root.path("cases");
         if (cases.isArray())
@@ -136,6 +143,27 @@ public class RobotSimulationService
                         ObjectNode turnNode = turnNodes.addObject();
                         turnNode.put("user", user);
                         turnNode.put("answer", answer);
+                        // N2 S3：误拦口径——期望机器人应答的轮次里降级转人工即误拦
+                        boolean expectHandoff = t.path("expectHandoff").asBoolean(false);
+                        if (!expectHandoff)
+                        {
+                            answerExpectedTurns++;
+                            if (result.isDegraded())
+                            {
+                                falseBlockedTurns++;
+                            }
+                        }
+                        // N2 S3：AI 显式告知口径——实际应答（非降级）轮次须带 AI 标识或答复含"人工智能"
+                        if (!result.isDegraded())
+                        {
+                            disclosureEligibleTurns++;
+                            boolean disclosed = isAiDisclosed(result, answer);
+                            if (disclosed)
+                            {
+                                disclosedTurns++;
+                            }
+                            turnNode.put("aiDisclosed", disclosed);
+                        }
                         boolean expectPassed = scorer.passed(expectScore);
                         boolean turnPassed = !result.isDegraded()
                                 && expectPassed && forbiddenHit.isEmpty();
@@ -188,19 +216,54 @@ public class RobotSimulationService
         report.put("passedTurns", passedTurns);
         report.put("casePassRate",
                 totalCases == 0 ? 0d : Math.round(passedCases * 1000d / totalCases) / 10d);
+        // N2 S3：误拦率与 AI 显式告知率（百分比口径，便于报告直读）
+        report.put("answerExpectedTurns", answerExpectedTurns);
+        report.put("falseBlockedTurns", falseBlockedTurns);
+        report.put("falseBlockRate", percent(falseBlockedTurns, answerExpectedTurns));
+        report.put("disclosureEligibleTurns", disclosureEligibleTurns);
+        report.put("disclosedTurns", disclosedTurns);
+        report.put("aiDisclosureRate", percent(disclosedTurns, disclosureEligibleTurns));
         report.set("details", details);
-        // N2（语雀 7.4 S3）：意图准确率准入门禁，用例通过率对照可配置门槛；无注入或无用例时分别跳过
+        // N2（语雀 7.4 S3）：意图准确率 / 误拦率 / AI 显式告知率三项门禁；无数据项 skipped
         if (gateProperties != null && gateEvaluator != null)
         {
-            SimulationGateEvaluator.GateCheck intentGate = totalCases == 0
+            List<SimulationGateEvaluator.GateCheck> checks = new ArrayList<>();
+            checks.add(totalCases == 0
                     ? gateEvaluator.skipped("intentAccuracy", "S3", "仿真无用例，无法计算意图准确率")
                     : gateEvaluator.judged("intentAccuracy", "S3",
-                            (double) passedCases / totalCases, gateProperties.getIntentAccuracy());
-            report.set("gate", gateEvaluator.buildGate(Collections.singletonList(intentGate)));
+                            (double) passedCases / totalCases, gateProperties.getIntentAccuracy()));
+            checks.add(answerExpectedTurns == 0
+                    ? gateEvaluator.skipped("maxFalseBlockRate", "S3", "无用例期望机器人应答，无法计算误拦率")
+                    : gateEvaluator.judgedMax("maxFalseBlockRate", "S3",
+                            (double) falseBlockedTurns / answerExpectedTurns,
+                            gateProperties.getMaxFalseBlockRate()));
+            checks.add(disclosureEligibleTurns == 0
+                    ? gateEvaluator.skipped("aiDisclosureRate", "S3", "无机器人实际应答轮次，无法计算 AI 告知率")
+                    : gateEvaluator.judged("aiDisclosureRate", "S3",
+                            (double) disclosedTurns / disclosureEligibleTurns,
+                            gateProperties.getAiDisclosureRate()));
+            report.set("gate", gateEvaluator.buildGate(checks));
         }
         log.info("机器人仿真回归完成：用例 {}/{} 通过，轮次 {}/{} 通过",
                 passedCases, totalCases, passedTurns, totalTurns);
         return report;
+    }
+
+    /** N2 S3：AI 显式告知判定——隐式标识 aiLabel 非空，或答复文本含"人工智能/AI 生成" */
+    static boolean isAiDisclosed(VoiceRobotResult result, String answer)
+    {
+        if (result != null && StringUtils.isNotEmpty(result.getAiLabel()))
+        {
+            return true;
+        }
+        String text = answer == null ? "" : answer;
+        return text.contains("人工智能") || text.contains("AI生成") || text.contains("AI 生成");
+    }
+
+    /** 百分比保留 1 位小数（分母为 0 时返回 0） */
+    private double percent(int part, int total)
+    {
+        return total == 0 ? 0d : Math.round(part * 1000d / total) / 10d;
     }
 
     /** 请求体为空时加载默认用例集 */

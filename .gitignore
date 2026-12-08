@@ -70,3 +70,7 @@ nbdist/
 /deploy/docker/aiuser-frontend/certs/
 # 视觉回归运行产物（基线快照需入库，结果目录不入库）
 /ai-ui/tests/visual-results/
+.trae/documents/n2-copilot-ticket-checkpoint.md
+.trae/documents/n2-s1-asr-cer-metric.md
+.trae/documents/n2-s1-asr-simulation-task-api.md
+.trae/documents/n2-simulation-gate-config.md
