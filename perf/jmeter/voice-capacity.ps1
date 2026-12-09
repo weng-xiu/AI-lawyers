@@ -18,9 +18,12 @@
 #      mock 引擎务必设 voice.mock-asr-partial-delay-ms=0（或 VOICE_MOCK_ASR_PARTIAL_DELAY_MS=0），
 #      否则每帧 50ms 模拟延迟会在 ASR final 前排队，TTFW 量到的是 Mock 排队时间而非链路能力；
 #   2) 压测环境关闭登录验证码（与 P7 场景 A 同一前置），否则用 -Token 传入已有 JWT；
-#   3) 路径无 nginx 粘性会话要求：脚本直连后端端口，绕开 /ws/voice 多实例 ip-hash 约束。
+#   3) 路径无 nginx 粘性会话要求：脚本直连后端端口，绕开 /ws/voice 多实例 ip-hash 约束；
+#   4) 基线档建议对齐 P7 口径：-Sessions 50 -DurationSeconds 600 -RampSeconds 60。
 #
-# 门禁：错误率 > -MaxErrorRate（默认 1%）或 TTFW P95 > -TtfwP95BudgetMs（默认 1500ms）退出码 1。
+# 门禁：错误率 > -MaxErrorRate（默认 1%）或 TTFW P95 > -TtfwP95BudgetMs（默认 1200ms，
+# 对齐语雀 7.3.3 验收）退出码 1。ASR 落后实时率（RTF=ASR final 耗时/音频时长）只产出不设卡，
+# 作为扩容判断依据（RTF ≥1 表示识别处理跟不上实时）。
 # 产物：results\voice-<时间戳>\voice-rounds.csv + voice-summary.json + voice-baseline.md
 param(
     [string]$HostUrl = 'localhost',
@@ -45,7 +48,7 @@ param(
     [string]$ProcessName = 'java',
     [int]$ProcessId = 0,
     [double]$MaxErrorRate = 0.01,
-    [int]$TtfwP95BudgetMs = 1500,
+    [int]$TtfwP95BudgetMs = 1200,
     [switch]$DryRun
 )
 
@@ -109,6 +112,7 @@ namespace VoiceCapacity
         public double ConnectMs;
         public double StartedMs;
         public double AsrFinalMs;
+        public double AsrRtf;
         public double TtfwMs;
         public string Status;
         public string Error;
@@ -153,6 +157,7 @@ namespace VoiceCapacity
                 SessionId = "v" + idx,
                 Round = round,
                 AsrFinalMs = -1,
+                AsrRtf = -1,
                 TtfwMs = -1,
                 Status = "ERROR",
                 Error = null
@@ -190,6 +195,7 @@ namespace VoiceCapacity
                 r.StartedMs = sw.Elapsed.TotalMilliseconds;
 
                 int frameCount = Math.Max(1, o.SpeakMs / 20);
+                var audioWatch = System.Diagnostics.Stopwatch.StartNew();
                 for (int f = 0; f < frameCount; f++)
                 {
                     byte[] pcm = BuildFrame(o.SampleRate, o.AudioMode, f);
@@ -219,6 +225,8 @@ namespace VoiceCapacity
                     if (text.IndexOf("asr_final", StringComparison.Ordinal) >= 0 && r.AsrFinalMs < 0)
                     {
                         r.AsrFinalMs = stopWatch.Elapsed.TotalMilliseconds;
+                        // N5：ASR 落后实时率 = 首帧音频→ASR final 耗时 / 音频时长（≥1 表示跟不上实时）
+                        r.AsrRtf = Math.Round(audioWatch.Elapsed.TotalMilliseconds / Math.Max(1, o.SpeakMs), 3);
                         if (!o.Robot)
                         {
                             r.Status = "OK";
@@ -454,18 +462,19 @@ $rows = @($results | ForEach-Object {
         connectMs = [math]::Round($_.ConnectMs, 1)
         startedMs = [math]::Round($_.StartedMs, 1)
         asrFinalMs = [math]::Round($_.AsrFinalMs, 1)
+        asrRtf = [math]::Round($_.AsrRtf, 3)
         ttfwMs = [math]::Round($_.TtfwMs, 1)
         status = $_.Status
         error = $_.Error
     }
 })
 
-function Get-Percentile($values, [double]$p) {
+function Get-Percentile($values, [double]$p, [int]$decimals = 1) {
     $vals = @($values | Where-Object { $_ -ge 0 } | Sort-Object)
     if ($vals.Count -eq 0) { return $null }
     $idx = [int][math]::Floor($vals.Count * $p)
     if ($idx -ge $vals.Count) { $idx = $vals.Count - 1 }
-    return [math]::Round($vals[$idx], 1)
+    return [math]::Round($vals[$idx], $decimals)
 }
 
 $okRows = @($rows | Where-Object { $_.status -eq 'OK' })
@@ -474,10 +483,12 @@ $errorCount = @($rows | Where-Object { $_.status -ne 'OK' }).Count
 $errorRate = if ($total -eq 0) { 1.0 } else { [math]::Round($errorCount / $total, 4) }
 $ttfwValues = @($okRows | ForEach-Object { $_.ttfwMs })
 $asrValues = @($okRows | ForEach-Object { $_.asrFinalMs })
+$asrRtfValues = @($okRows | ForEach-Object { $_.asrRtf })
 $ttfwP50 = Get-Percentile $ttfwValues 0.50
 $ttfwP95 = Get-Percentile $ttfwValues 0.95
 $ttfwP99 = Get-Percentile $ttfwValues 0.99
 $asrP95 = Get-Percentile $asrValues 0.95
+$asrRtfP95 = Get-Percentile $asrRtfValues 0.95 3
 $cpuAvg = if ($resourceSamples.Count -gt 0) {
     $first = $resourceSamples[0]; $last = $resourceSamples[$resourceSamples.Count - 1]
     $cpuDelta = $last.cpuSeconds - $first.cpuSeconds
@@ -511,6 +522,7 @@ $summary = [pscustomobject]@{
     ttfwP95Ms = $ttfwP95
     ttfwP99Ms = $ttfwP99
     asrFinalP95Ms = $asrP95
+    asrRtfP95 = $asrRtfP95
     cpuAvgPercent = $cpuAvg
     workingSetMaxMb = $memMax
     ttfwP95BudgetMs = $TtfwP95BudgetMs
@@ -537,12 +549,14 @@ $md += "| TTFW P50 | $(if($null -eq $ttfwP50){'—'}else{"${ttfwP50}ms"}) |"
 $md += "| TTFW P95（预算 ${TtfwP95BudgetMs}ms） | $(if($null -eq $ttfwP95){'—'}else{"${ttfwP95}ms"}) |"
 $md += "| TTFW P99 | $(if($null -eq $ttfwP99){'—'}else{"${ttfwP99}ms"}) |"
 $md += "| ASR final P95 | $(if($null -eq $asrP95){'—'}else{"${asrP95}ms"}) |"
+$md += "| ASR 落后实时率 P95（RTF） | $(if($null -eq $asrRtfP95){'—'}else{"${asrRtfP95}"}) |"
 $md += "| 错误率（上限 $([math]::Round($MaxErrorRate*100,2))%） | $([math]::Round($errorRate*100,2))% |"
 $md += "| 后端 CPU 均值（全核） | $(if($null -eq $cpuAvg){'—'}else{"${cpuAvg}%"}) |"
 $md += "| 后端内存峰值 | $(if($null -eq $memMax){'—'}else{"${memMax}MB"}) |"
 $md += "| 门禁 | $gate $(if($gateReasons.Count -gt 0){'（' + ($gateReasons -join '；') + '）'}else{''}) |"
 $md += ''
-$md += '> 口径：TTFW = 发送 stop（语音段结束）→ 首个 tts_audio；ASR final = stop → asr_final。'
+$md += '> 口径：TTFW = 发送 stop（语音段结束）→ 首个 tts_audio；ASR final = stop → asr_final；'
+$md += '> ASR 落后实时率 RTF = 首帧音频→ASR final 耗时 / 音频时长（≥1 表示识别处理跟不上实时）。'
 $md += '> 扩容建议按"目标路数 = 实测稳定路数 × 2 余量"给出（语雀 7.7）。'
 if ($Engine -eq 'mock') {
     $md += '> Mock 引擎：后端须设 voice.mock-asr-partial-delay-ms=0，否则逐帧 50ms 模拟延迟会排入 ASR final，TTFW 含 Mock 排队时间。'
