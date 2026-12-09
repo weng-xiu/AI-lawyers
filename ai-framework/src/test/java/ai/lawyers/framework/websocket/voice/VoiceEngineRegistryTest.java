@@ -1,6 +1,7 @@
 package ai.lawyers.framework.websocket.voice;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import java.lang.reflect.Field;
 import org.junit.jupiter.api.Test;
 import ai.lawyers.system.service.lawyers.voice.VoiceProperties;
 
@@ -68,6 +69,33 @@ class VoiceEngineRegistryTest
         VoiceProperties overridden = new VoiceProperties();
         overridden.setDashscopeAsrModel("paraformer-realtime-v2-8k");
         assertThat(overridden.getDashscopeAsrModel()).isEqualTo("paraformer-realtime-v2-8k");
+    }
+
+    // ---------- N5：Mock ASR 逐帧模拟延迟可配，容量压测置 0 ----------
+
+    @Test
+    void createAsr_mockUsesConfiguredPartialDelay() throws Exception
+    {
+        // 无配置时沿用联调默认 50ms
+        MockStreamAsrEngine defaultEngine = (MockStreamAsrEngine) new VoiceEngineRegistry().createAsr("mock");
+        assertThat(mockPartialDelay(defaultEngine)).isEqualTo(MockStreamAsrEngine.PARTIAL_DELAY_MS);
+
+        // 容量压测配置 0，停止逐帧 sleep 排队
+        VoiceProperties props = new VoiceProperties();
+        props.setMockAsrPartialDelayMs(0L);
+        MockStreamAsrEngine capacityEngine = (MockStreamAsrEngine) new VoiceEngineRegistry(props).createAsr("mock");
+        assertThat(mockPartialDelay(capacityEngine)).isZero();
+
+        // 负数按 0 钳制
+        props.setMockAsrPartialDelayMs(-1L);
+        assertThat(props.getMockAsrPartialDelayMs()).isZero();
+    }
+
+    private static long mockPartialDelay(MockStreamAsrEngine engine) throws Exception
+    {
+        Field field = MockStreamAsrEngine.class.getDeclaredField("partialDelayMs");
+        field.setAccessible(true);
+        return field.getLong(engine);
     }
 
     @Test

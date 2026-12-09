@@ -35,6 +35,13 @@ public class MockStreamAsrEngine implements StreamAsrEngine
     /** close 等待 final 排空的上限（ms） */
     private static final long CLOSE_WAIT_MS = 2000L;
 
+    /**
+     * 单帧 partial 模拟延迟（ms）。联调默认 {@link #PARTIAL_DELAY_MS}；
+     * 容量压测经 voice.mock-asr-partial-delay-ms=0 关闭，避免逐帧延迟在
+     * close 时累积、把 TTFW 量成 Mock 自身的排队时间。
+     */
+    private final long partialDelayMs;
+
     private final AtomicBoolean warned = new AtomicBoolean();
 
     private volatile VoiceAsrContext context;
@@ -50,6 +57,23 @@ public class MockStreamAsrEngine implements StreamAsrEngine
     private final AtomicBoolean finalEmitted = new AtomicBoolean();
 
     private final AtomicBoolean closed = new AtomicBoolean();
+
+    /** 联调默认构造：逐帧 50ms partial 延迟 */
+    public MockStreamAsrEngine()
+    {
+        this(PARTIAL_DELAY_MS);
+    }
+
+    /**
+     * 指定 partial 模拟延迟。
+     *
+     * @param partialDelayMs 每帧 partial 延迟（ms），负数按 0 处理；
+     *                       容量压测传 0 可让 ASR final 不被逐帧 sleep 排队拖慢
+     */
+    public MockStreamAsrEngine(long partialDelayMs)
+    {
+        this.partialDelayMs = Math.max(0L, partialDelayMs);
+    }
 
     @Override
     public String engineCode()
@@ -97,7 +121,10 @@ public class MockStreamAsrEngine implements StreamAsrEngine
         worker.submit(() -> {
             try
             {
-                Thread.sleep(PARTIAL_DELAY_MS);
+                if (partialDelayMs > 0L)
+                {
+                    Thread.sleep(partialDelayMs);
+                }
                 if (!closed.get())
                 {
                     cb.onPartial("【Mock】已接收 " + frames + " 帧 / " + bytes + " 字节 PCM");

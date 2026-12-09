@@ -422,6 +422,8 @@ ai:
 voice:
   # 默认语音引擎：mock（未配置时返回空串占位）/ ali / dianxin / dashscope / cosyvoice2（内网自建）
   engine: ${VOICE_ENGINE:mock}
+  # N5：Mock 流式 ASR 每帧 partial 模拟延迟（ms）；联调 50，容量影子压测置 0 避免 TTFW 被排队延迟放大
+  mock-asr-partial-delay-ms: ${VOICE_MOCK_ASR_PARTIAL_DELAY_MS:50}
   dashscope-api-key: ${VOICE_DASHSCOPE_API_KEY:}
   dashscope-base-url: ${VOICE_DASHSCOPE_BASE_URL:https://dashscope.aliyuncs.com/api/v1}
   dashscope-tts-model: ${VOICE_DASHSCOPE_TTS_MODEL:cosyvoice-v1}

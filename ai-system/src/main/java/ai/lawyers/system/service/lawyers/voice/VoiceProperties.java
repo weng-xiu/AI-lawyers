@@ -77,6 +77,13 @@ public class VoiceProperties
     /** F1 粤语 ASR 语种码（Whisper 协议用 yue，供应商私有协议按其文档调整） */
     private String cantoneseAsrLanguage = "yue";
 
+    /**
+     * N5：Mock 流式 ASR 每帧 partial 模拟延迟（ms），默认值与
+     * MockStreamAsrEngine.PARTIAL_DELAY_MS 保持一致。
+     * 联调 50；容量影子压测置 0，避免逐帧 sleep 在 close 时排队放大 TTFW。
+     */
+    private long mockAsrPartialDelayMs = 50L;
+
     /** A4：/ws/voice 服务端 VAD（能量+过零率）开关，关闭后不做自动 barge-in 打断 */
     private boolean vadEnabled = true;
 
@@ -91,6 +98,17 @@ public class VoiceProperties
 
     /** P2-12：会话明细抽样率（0~1，0=仅日统计不落会话明细，1=全量抽样） */
     private double vadShadowSessionSampleRate = 0d;
+
+    /** Mock ASR partial 延迟（ms），容量压测置 0 */
+    public long getMockAsrPartialDelayMs()
+    {
+        return mockAsrPartialDelayMs;
+    }
+
+    public void setMockAsrPartialDelayMs(long mockAsrPartialDelayMs)
+    {
+        this.mockAsrPartialDelayMs = Math.max(0L, mockAsrPartialDelayMs);
+    }
 
     public boolean isVadEnabled()
     {

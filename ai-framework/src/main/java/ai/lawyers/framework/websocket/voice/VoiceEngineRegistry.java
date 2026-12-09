@@ -44,7 +44,11 @@ public class VoiceEngineRegistry
     {
         if (StringUtils.isEmpty(code) || MockStreamAsrEngine.ENGINE_CODE.equalsIgnoreCase(code))
         {
-            return new MockStreamAsrEngine();
+            // N5：容量压测经 voice.mock-asr-partial-delay-ms=0 关闭逐帧模拟延迟，避免 TTFW 失真
+            long partialDelay = properties != null
+                    ? properties.getMockAsrPartialDelayMs()
+                    : MockStreamAsrEngine.PARTIAL_DELAY_MS;
+            return new MockStreamAsrEngine(partialDelay);
         }
         if (DashScopeStreamAsrEngine.ENGINE_CODE.equalsIgnoreCase(code))
         {
