@@ -10,6 +10,9 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -138,6 +141,55 @@ class FreeSwitchEslInboundClientTest
         assertThat(first).contains("echo:api status");
         assertThat(second).contains("echo:api uuid_kill uuid-1");
         assertThat(server.received).contains("api status", "api uuid_kill uuid-1");
+    }
+
+    @Test
+    void 命令响应早于写调用返回时不应被丢弃() throws Exception
+    {
+        server = new FakeEslServer(false);
+        client = newClient(server.port(), false);
+        client.start();
+        await(client::isReady, 8000);
+
+        Field outField = FreeSwitchEslInboundClient.class.getDeclaredField("out");
+        outField.setAccessible(true);
+        Method routeFrame = FreeSwitchEslInboundClient.class.getDeclaredMethod("routeFrame",
+                Class.forName("ai.lawyers.system.service.lawyers.trunk.gateway.esl.FreeSwitchEslInboundClient$EslFrame"));
+        routeFrame.setAccessible(true);
+        Class<?> frameClass = Class.forName(
+                "ai.lawyers.system.service.lawyers.trunk.gateway.esl.FreeSwitchEslInboundClient$EslFrame");
+        Constructor<?> constructor = frameClass.getDeclaredConstructor(java.util.Map.class);
+        constructor.setAccessible(true);
+
+        outField.set(client, new OutputStream()
+        {
+            @Override
+            public void write(int b)
+            {
+            }
+
+            @Override
+            public void write(byte[] b, int off, int len) throws IOException
+            {
+                try
+                {
+                    Object frame = constructor.newInstance(java.util.Map.of(
+                            "Content-Type", "api/response", "Content-Length", "2"));
+                    Field body = frameClass.getDeclaredField("body");
+                    body.setAccessible(true);
+                    body.set(frame, "OK".getBytes(StandardCharsets.UTF_8));
+                    routeFrame.invoke(client, frame);
+                }
+                catch (ReflectiveOperationException e)
+                {
+                    throw new IOException(e);
+                }
+            }
+        });
+
+        String resp = client.sendCommand("api status");
+        assertNotNull(resp, "响应早于写调用返回时也必须匹配到回执，不能被当作无等待者丢弃");
+        assertTrue(resp.contains("OK"));
     }
 
     @Test

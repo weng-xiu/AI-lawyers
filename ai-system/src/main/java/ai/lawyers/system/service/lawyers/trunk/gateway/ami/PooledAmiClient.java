@@ -235,12 +235,15 @@ public class PooledAmiClient implements DisposableBean
             {
                 try
                 {
+                    // 先登记回执再写 Socket：响应可能在 flush 返回前就被读线程收到，
+                    // 否则会因 FIFO 中尚无等待者而被当作无主事件丢弃。
+                    pendingReplies.offer(pending);
                     o.write(action.getBytes(StandardCharsets.UTF_8));
                     o.flush();
-                    pendingReplies.offer(pending);
                 }
                 catch (IOException e)
                 {
+                    pendingReplies.remove(pending);
                     log.warn("[AMI-POOL] 发送动作失败 {}", label, e);
                     return null;
                 }
@@ -455,9 +458,9 @@ public class PooledAmiClient implements DisposableBean
                     {
                         return;
                     }
+                    pendingReplies.offer(pingPending);
                     o.write(("Action: Ping" + CRLF + CRLF).getBytes(StandardCharsets.UTF_8));
                     o.flush();
-                    pendingReplies.offer(pingPending);
                 }
             }
             catch (IOException e)

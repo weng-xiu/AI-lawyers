@@ -238,13 +238,15 @@ public class FreeSwitchEslInboundClient
         {
             try
             {
-                // 写命令与回执入队必须原子，保证 FIFO 与线上报文顺序一致
+                // 先登记回执再写命令：响应可能在 flush 返回前就被读线程收到，
+                // 写命令与回执入队在同一写锁内完成，保证 FIFO 与线上报文顺序一致。
+                pendingReplies.offer(reply);
                 out.write((command + "\n\n").getBytes(StandardCharsets.UTF_8));
                 out.flush();
-                pendingReplies.offer(reply);
             }
             catch (IOException e)
             {
+                pendingReplies.remove(reply);
                 log.error("[ESL-{}] 发送命令失败: {}", host, command, e);
                 return null;
             }
@@ -447,9 +449,9 @@ public class FreeSwitchEslInboundClient
         {
             synchronized (this)
             {
+                pendingReplies.offer(heartbeatReply);
                 out.write('\n');
                 out.flush();
-                pendingReplies.offer(heartbeatReply);
             }
         }
         catch (IOException e)

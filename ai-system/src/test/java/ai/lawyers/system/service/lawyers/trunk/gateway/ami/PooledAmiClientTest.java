@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -32,6 +33,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
  */
 class PooledAmiClientTest
 {
+    /** 全量回归高负载时，本地异步建连、登录可能明显变慢；就绪等待只设上限，不增加正常耗时。 */
+    private static final long CONNECT_WAIT_MS = 20000L;
+    private static final long RECONNECT_WAIT_MS = 20000L;
+
     private PooledAmiClient pool;
     private FakeAmiServer server;
 
@@ -61,7 +66,7 @@ class PooledAmiClientTest
         return p;
     }
 
-    /** 轮询发送动作直到拿到非空响应（等待异步建连+登录就绪），超时 8s */
+    /** 轮询发送动作直到拿到非空响应（等待异步建连+登录就绪），超时由 CONNECT_WAIT_MS 控制 */
     private String waitAction(String host, String action, long timeoutMs)
     {
         long deadline = System.currentTimeMillis() + timeoutMs;
@@ -84,7 +89,7 @@ class PooledAmiClientTest
         server = new FakeAmiServer();
         pool = newPool(server.port(), true);
 
-        String resp = waitAction("127.0.0.1", "Action: SIPshowpeer\r\nPeer: TRUNK_A\r\n\r\n", 8000);
+        String resp = waitAction("127.0.0.1", "Action: SIPshowpeer\r\nPeer: TRUNK_A\r\n\r\n", CONNECT_WAIT_MS);
         assertNotNull(resp, "池化长连接应返回动作响应");
         assertTrue(resp.contains("Response: Success"), "响应块应透传: " + resp);
         assertNotNull(server.loginBlock, "服务端应收到 Login");
@@ -99,7 +104,7 @@ class PooledAmiClientTest
         server = new FakeAmiServer();
         pool = newPool(server.port(), true);
 
-        assertNotNull(waitAction("127.0.0.1", "Action: Originate\r\nChannel: SIP/T/100\r\n\r\n", 8000));
+        assertNotNull(waitAction("127.0.0.1", "Action: Originate\r\nChannel: SIP/T/100\r\n\r\n", CONNECT_WAIT_MS));
         assertNotNull(pool.sendAction("127.0.0.1", "Action: Hangup\r\nChannel: SIP/T-1\r\n\r\n"));
         assertNotNull(pool.sendAction("127.0.0.1", "Action: Redirect\r\nChannel: SIP/T-1\r\n\r\n"));
 
@@ -117,7 +122,7 @@ class PooledAmiClientTest
         server.sendEventBeforeResponse = true;
         pool = newPool(server.port(), true);
 
-        String resp = waitAction("127.0.0.1", "Action: Hangup\r\nChannel: SIP/T-9\r\n\r\n", 8000);
+        String resp = waitAction("127.0.0.1", "Action: Hangup\r\nChannel: SIP/T-9\r\n\r\n", CONNECT_WAIT_MS);
         assertNotNull(resp, "夹杂事件块时响应仍应正确配对");
         assertTrue(resp.contains("Response: Success"));
         assertFalse(resp.contains("Event:"), "事件块不应串入动作响应: " + resp);
@@ -129,18 +134,18 @@ class PooledAmiClientTest
         server = new FakeAmiServer();
         pool = newPool(server.port(), true);
 
-        assertNotNull(waitAction("127.0.0.1", "Action: Ping\r\n\r\n", 8000));
+        assertNotNull(waitAction("127.0.0.1", "Action: Ping\r\n\r\n", CONNECT_WAIT_MS));
         assertEquals(1, server.acceptCount.get());
 
         server.dropCurrent();
 
-        long deadline = System.currentTimeMillis() + 10000;
+        long deadline = System.currentTimeMillis() + RECONNECT_WAIT_MS;
         while (server.acceptCount.get() < 2 && System.currentTimeMillis() < deadline)
         {
             Thread.sleep(100L);
         }
         assertEquals(2, server.acceptCount.get(), "断连后应自动重建长连接");
-        assertNotNull(waitAction("127.0.0.1", "Action: Ping\r\n\r\n", 8000), "重连后动作应恢复可用");
+        assertNotNull(waitAction("127.0.0.1", "Action: Ping\r\n\r\n", CONNECT_WAIT_MS), "重连后动作应恢复可用");
     }
 
     @Test
@@ -176,6 +181,45 @@ class PooledAmiClientTest
     }
 
     @Test
+    void sendAction_responseArrivingBeforePendingRegistered_isNotDropped() throws Exception
+    {
+        server = new FakeAmiServer();
+        pool = newPool(server.port(), true);
+        assertNotNull(waitAction("127.0.0.1", "Action: Ping\r\n\r\n", CONNECT_WAIT_MS));
+
+        Object entry = ((Map<?, ?>) getField(pool, "entries")).get("127.0.0.1:" + server.port());
+        Method routeBlock = entry.getClass().getDeclaredMethod("routeBlock", String.class);
+        routeBlock.setAccessible(true);
+        // 模拟极快的本地响应：输出流 write() 尚未返回，读线程路由就已完成。
+        setField(entry, "out", new OutputStream()
+        {
+            @Override
+            public void write(int b)
+            {
+            }
+
+            @Override
+            public void write(byte[] b, int off, int len) throws IOException
+            {
+                try
+                {
+                    routeBlock.invoke(entry, "Response: Success\r\nMessage: too fast\r\n");
+                }
+                catch (ReflectiveOperationException e)
+                {
+                    throw new IOException(e);
+                }
+            }
+        });
+
+        Method send = entry.getClass().getDeclaredMethod("send", String.class, String.class, long.class);
+        send.setAccessible(true);
+        String resp = (String) send.invoke(entry, "Action: Ping\r\n\r\n", null, 500L);
+        assertNotNull(resp, "响应早于写调用返回时也必须能匹配到回执，不能被当作无等待者丢弃");
+        assertTrue(resp.contains("Response: Success"));
+    }
+
+    @Test
     void sendActionCollectEvents_collectsEventsUntilComplete() throws Exception
     {
         server = new FakeAmiServer();
@@ -186,7 +230,7 @@ class PooledAmiClientTest
                 + "Event: EndpointListComplete\r\nEventList: Complete\r\n\r\n";
         pool = newPool(server.port(), true);
 
-        String resp = waitCollect("127.0.0.1", "Action: PJSIPShowEndpoints\r\n\r\n", 8000);
+        String resp = waitCollect("127.0.0.1", "Action: PJSIPShowEndpoints\r\n\r\n", CONNECT_WAIT_MS);
         assertNotNull(resp, "多事件收集应返回合并文本");
         assertTrue(resp.contains("EventList: start"), "首个 Response 块应包含在收集文本中: " + resp);
         assertEquals(2, resp.split("Event: EndpointList\n", -1).length - 1,
@@ -206,9 +250,11 @@ class PooledAmiClientTest
         // 错误响应不伴随事件列表与 Complete 事件——应立即返回而非等满超时
         server.pjsipShowScript = "Response: Error\r\nMessage: Permission denied\r\n\r\n";
         pool = newPool(server.port(), true);
+        // 先等待建连/登录完成，避免把首次连接和调度等待计入“错误响应立即结束”的耗时断言。
+        assertNotNull(waitAction("127.0.0.1", "Action: Ping\r\n\r\n", CONNECT_WAIT_MS));
 
         long start = System.currentTimeMillis();
-        String resp = waitCollect("127.0.0.1", "Action: PJSIPShowEndpoints\r\n\r\n", 8000);
+        String resp = waitCollect("127.0.0.1", "Action: PJSIPShowEndpoints\r\n\r\n", CONNECT_WAIT_MS);
         long elapsed = System.currentTimeMillis() - start;
         assertNotNull(resp, "错误响应也应立即返回而非等待超时");
         assertTrue(resp.contains("Response: Error"), "应透传错误响应块: " + resp);

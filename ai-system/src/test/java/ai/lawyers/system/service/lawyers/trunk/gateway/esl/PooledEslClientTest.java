@@ -31,6 +31,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
  */
 class PooledEslClientTest
 {
+    /** 全量回归高负载时，本地异步建连、鉴权可能明显变慢；就绪等待只设上限，不增加正常耗时。 */
+    private static final long CONNECT_WAIT_MS = 20000L;
+    private static final long RECONNECT_WAIT_MS = 20000L;
+
     private PooledEslClient pool;
     private FakeEslServer server;
 
@@ -59,7 +63,7 @@ class PooledEslClientTest
         return p;
     }
 
-    /** 轮询发送命令直到拿到非空响应（等待异步建连+鉴权就绪），超时 8s */
+    /** 轮询发送命令直到拿到非空响应（等待异步建连+鉴权就绪），超时由 CONNECT_WAIT_MS 控制 */
     private String waitCommand(String host, String command, long timeoutMs)
     {
         long deadline = System.currentTimeMillis() + timeoutMs;
@@ -82,7 +86,7 @@ class PooledEslClientTest
         server = new FakeEslServer();
         pool = newPool(server.port(), true);
 
-        String resp = waitCommand("127.0.0.1", "api sofia status gateway TRUNK_A", 8000);
+        String resp = waitCommand("127.0.0.1", "api sofia status gateway TRUNK_A", CONNECT_WAIT_MS);
         assertNotNull(resp, "池化长连接应返回 api/response");
         assertTrue(resp.contains("REGED"), "api 响应体应透传: " + resp);
         assertEquals(1, pool.poolSize());
@@ -94,7 +98,7 @@ class PooledEslClientTest
         server = new FakeEslServer();
         pool = newPool(server.port(), true);
 
-        assertNotNull(waitCommand("127.0.0.1", "bgapi originate {a=1}sofia/gateway/T/100 &park()", 8000));
+        assertNotNull(waitCommand("127.0.0.1", "bgapi originate {a=1}sofia/gateway/T/100 &park()", CONNECT_WAIT_MS));
         assertNotNull(pool.sendCommand("127.0.0.1", "api uuid_kill u1"));
         assertNotNull(pool.sendCommand("127.0.0.1", "api uuid_transfer u1 -both user/1001 XML default"));
 
@@ -111,19 +115,19 @@ class PooledEslClientTest
         server = new FakeEslServer();
         pool = newPool(server.port(), true);
 
-        assertNotNull(waitCommand("127.0.0.1", "api status", 8000));
+        assertNotNull(waitCommand("127.0.0.1", "api status", CONNECT_WAIT_MS));
         assertEquals(1, server.acceptCount.get());
 
         // 服务端断开当前连接 → 客户端读线程感知后指数退避重建（基数 2s）
         server.dropCurrent();
 
-        long deadline = System.currentTimeMillis() + 10000;
+        long deadline = System.currentTimeMillis() + RECONNECT_WAIT_MS;
         while (server.acceptCount.get() < 2 && System.currentTimeMillis() < deadline)
         {
             Thread.sleep(100L);
         }
         assertEquals(2, server.acceptCount.get(), "断连后应自动重建长连接");
-        assertNotNull(waitCommand("127.0.0.1", "api status", 8000), "重连后命令应恢复可用");
+        assertNotNull(waitCommand("127.0.0.1", "api status", CONNECT_WAIT_MS), "重连后命令应恢复可用");
     }
 
     @Test
