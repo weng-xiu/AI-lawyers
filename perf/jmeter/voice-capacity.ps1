@@ -9,21 +9,28 @@
 #   .\voice-capacity.ps1 -Sessions 100 -DurationSeconds 300 -RampSeconds 60 -ProcessName java
 #   .\voice-capacity.ps1 -Token "<JWT>"                              # 已有令牌，跳过登录
 #   .\voice-capacity.ps1 -NoAuth                                     # 后端已关闭 WS 鉴权
-#   .\voice-capacity.ps1 -Sessions 20 -Robot:$false                  # 只量 ASR final，不触发 TTS
+#   .\voice-capacity.ps1 -Sessions 20 -Robot:$false                  # PCM+stop，只量 ASR final
+#   .\voice-capacity.ps1 -Sessions 20 -Robot:$true -Prompt "欠薪怎么办" # ask 驱动，量 TTFW
 #   .\voice-capacity.ps1 -DryRun                                     # 只校验参数与脚本编译，不压测
 #
+# 两种测量路径：
+#   - Robot=true（默认）：start 后发送确定性 ask 文本，量“发送 ask → 首个 tts_audio”。
+#     不使用 PCM+stop 触发 robot，因为服务端 handleStop 会作废在途 robot 回合，且 Mock ASR
+#     final 在 close 时才排空，stop 后的 final 不会再触发 RAG+LLM+TTS。
+#   - Robot=false：发送 PCM 后发送 stop，量“发送 stop → asr_final”和 ASR RTF。
+#
 # 前置（见语雀 7.7 验收）：
-#   1) 后端已启动且 /ws/voice 可用；影子压测建议 voice.engine=mock、ai.voice-robot.enabled=true
-#      （robot=true 时 ASR final 触发 RAG+LLM+TTS，才能量到 TTFW；关闭时只量 ASR final）；
-#      mock 引擎务必设 voice.mock-asr-partial-delay-ms=0（或 VOICE_MOCK_ASR_PARTIAL_DELAY_MS=0），
-#      否则每帧 50ms 模拟延迟会在 ASR final 前排队，TTFW 量到的是 Mock 排队时间而非链路能力；
+#   1) 后端已启动且 /ws/voice 可用；TTFW 路径建议 ai.voice-robot.enabled=true 且 RAG/LLM/TTS
+#      已配置可用。ASR 路径建议 voice.engine=mock；mock 引擎务必设
+#      voice.mock-asr-partial-delay-ms=0（或 VOICE_MOCK_ASR_PARTIAL_DELAY_MS=0），否则每帧 50ms
+#      模拟延迟会在 ASR final 前排队，RTF/ASR final 会混入 Mock 排队时间；
 #   2) 压测环境关闭登录验证码（与 P7 场景 A 同一前置），否则用 -Token 传入已有 JWT；
 #   3) 路径无 nginx 粘性会话要求：脚本直连后端端口，绕开 /ws/voice 多实例 ip-hash 约束；
 #   4) 基线档建议对齐 P7 口径：-Sessions 50 -DurationSeconds 600 -RampSeconds 60。
 #
-# 门禁：错误率 > -MaxErrorRate（默认 1%）或 TTFW P95 > -TtfwP95BudgetMs（默认 1200ms，
-# 对齐语雀 7.3.3 验收）退出码 1。ASR 落后实时率（RTF=ASR final 耗时/音频时长）只产出不设卡，
-# 作为扩容判断依据（RTF ≥1 表示识别处理跟不上实时）。
+# 门禁：错误率 > -MaxErrorRate（默认 1%）；Robot=true 时 TTFW P95 > -TtfwP95BudgetMs
+# （默认 1200ms，对齐语雀 7.3.3 验收）退出码 1。ASR 落后实时率（RTF=ASR final 耗时/音频时长）
+# 只产出不设卡，作为扩容判断依据（RTF ≥1 表示识别处理跟不上实时）。
 # 产物：results\voice-<时间戳>\voice-rounds.csv + voice-summary.json + voice-baseline.md
 param(
     [string]$HostUrl = 'localhost',
@@ -37,6 +44,8 @@ param(
     [int]$SampleRate = 16000,
     [string]$Engine = 'mock',
     [bool]$Robot = $true,
+    [ValidateLength(1, 500)]
+    [string]$Prompt = '我在餐饮店打工三个月，老板一直拖欠工资不给，没有签劳动合同，我该怎么办？',
     [int]$SpeakMs = 1500,
     [ValidateSet('mix','tone','silence')]
     [string]$AudioMode = 'mix',
@@ -69,10 +78,11 @@ $wsBase = "${wsScheme}://${HostUrl}:${Port}/ws/voice"
 $httpBase = "${Protocol}://${HostUrl}:${Port}"
 
 Write-Host "== N5 语音容量影子压测 ==" -ForegroundColor Cyan
-Write-Host ("目标 {0} | 并发 {1} 路 | 持续 {2}s | 爬坡 {3}s | 采样率 {4}Hz | 引擎 {5} | 音频 {6} | robot={7}" -f `
-        $wsBase, $Sessions, $DurationSeconds, $RampSeconds, $SampleRate, $Engine, $AudioMode, $Robot)
-if ($Engine -eq 'mock' -and $Robot) {
-    Write-Host "警告：mock ASR 默认逐帧 50ms 模拟延迟会在 final 前排空；请确认后端已设 VOICE_MOCK_ASR_PARTIAL_DELAY_MS=0，否则 TTFW 会失真。" -ForegroundColor Yellow
+$modeName = if ($Robot) { 'ask→TTS' } else { 'PCM→stop→ASR final' }
+Write-Host ("目标 {0} | 并发 {1} 路 | 持续 {2}s | 爬坡 {3}s | 采样率 {4}Hz | 引擎 {5} | 音频 {6} | 模式 {7}" -f `
+        $wsBase, $Sessions, $DurationSeconds, $RampSeconds, $SampleRate, $Engine, $AudioMode, $modeName)
+if ($Engine -eq 'mock' -and -not $Robot) {
+    Write-Host "警告：mock ASR 默认逐帧 50ms 模拟延迟会在 final 前排空；请确认后端已设 VOICE_MOCK_ASR_PARTIAL_DELAY_MS=0，否则 ASR final/RTF 会失真。" -ForegroundColor Yellow
 }
 
 # ---------------------------------------------------------------- C# 压测执行器
@@ -99,6 +109,7 @@ namespace VoiceCapacity
         public int RampSeconds;
         public int SampleRate;
         public bool Robot;
+        public string Prompt;
         public int SpeakMs;
         public string AudioMode;
         public int TimeoutMs;
@@ -194,6 +205,50 @@ namespace VoiceCapacity
                 }
                 r.StartedMs = sw.Elapsed.TotalMilliseconds;
 
+                if (o.Robot)
+                {
+                    // N5 robot/TTS 路径：显式 ask 是服务端稳定支持的确定性回合入口。
+                    // 不能用 PCM+stop 后等待自动应答：handleStop 会先作废 robot 回合，
+                    // Mock ASR final 又在 close 时才排空，stop 后的 final 不会触发 TTS。
+                    var askWatch = System.Diagnostics.Stopwatch.StartNew();
+                    string ask = "{\"type\":\"ask\",\"text\":\"" + EscapeJson(o.Prompt) + "\"}";
+                    if (!await SendTextAsync(ws, ask, o.TimeoutMs))
+                    {
+                        r.Error = "send ask timeout";
+                        return r;
+                    }
+
+                    int askDeadline = Environment.TickCount + o.TimeoutMs;
+                    while (Environment.TickCount < askDeadline)
+                    {
+                        int remain = askDeadline - Environment.TickCount;
+                        if (remain <= 0) break;
+                        Message msg = await ReceiveMessageAsync(ws, remain);
+                        if (msg == null) break;
+                        string text = msg.Text;
+                        if (text.IndexOf("tts_audio", StringComparison.Ordinal) >= 0)
+                        {
+                            r.TtfwMs = askWatch.Elapsed.TotalMilliseconds;
+                            r.Status = "OK";
+                            break;
+                        }
+                        if (text.IndexOf("\"type\":\"error\"", StringComparison.Ordinal) >= 0)
+                        {
+                            r.Error = Truncate(text, 200);
+                            break;
+                        }
+                    }
+                    if (r.Status != "OK")
+                    {
+                        r.Status = string.IsNullOrEmpty(r.Error) ? "TIMEOUT" : "ERROR";
+                        if (string.IsNullOrEmpty(r.Error))
+                        {
+                            r.Error = "no tts_audio";
+                        }
+                    }
+                    return r;
+                }
+
                 int frameCount = Math.Max(1, o.SpeakMs / 20);
                 var audioWatch = System.Diagnostics.Stopwatch.StartNew();
                 for (int f = 0; f < frameCount; f++)
@@ -213,7 +268,7 @@ namespace VoiceCapacity
                     return r;
                 }
 
-                // robot=true 以 TTS 首帧为 TTFW；否则以 ASR final 为完成点
+                // Robot=false：以 ASR final 为完成点，并产出 ASR RTF。
                 int deadline = Environment.TickCount + o.TimeoutMs;
                 while (Environment.TickCount < deadline)
                 {
@@ -227,19 +282,10 @@ namespace VoiceCapacity
                         r.AsrFinalMs = stopWatch.Elapsed.TotalMilliseconds;
                         // N5：ASR 落后实时率 = 首帧音频→ASR final 耗时 / 音频时长（≥1 表示跟不上实时）
                         r.AsrRtf = Math.Round(audioWatch.Elapsed.TotalMilliseconds / Math.Max(1, o.SpeakMs), 3);
-                        if (!o.Robot)
-                        {
-                            r.Status = "OK";
-                            break;
-                        }
-                    }
-                    if (text.IndexOf("tts_audio", StringComparison.Ordinal) >= 0)
-                    {
-                        r.TtfwMs = stopWatch.Elapsed.TotalMilliseconds;
                         r.Status = "OK";
                         break;
                     }
-                    if (text.IndexOf("\"error\"", StringComparison.Ordinal) >= 0)
+                    if (text.IndexOf("\"type\":\"error\"", StringComparison.Ordinal) >= 0)
                     {
                         r.Error = Truncate(text, 200);
                         break;
@@ -250,7 +296,7 @@ namespace VoiceCapacity
                     r.Status = string.IsNullOrEmpty(r.Error) ? "TIMEOUT" : "ERROR";
                     if (string.IsNullOrEmpty(r.Error))
                     {
-                        r.Error = o.Robot ? "no tts_audio" : "no asr_final";
+                        r.Error = "no asr_final";
                     }
                 }
                 return r;
@@ -380,6 +426,36 @@ namespace VoiceCapacity
             return buf;
         }
 
+        private static string EscapeJson(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return string.Empty;
+            var sb = new StringBuilder(s.Length + 8);
+            foreach (char c in s)
+            {
+                switch (c)
+                {
+                    case '"': sb.Append("\\\""); break;
+                    case '\\': sb.Append("\\\\"); break;
+                    case '\b': sb.Append("\\b"); break;
+                    case '\f': sb.Append("\\f"); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    default:
+                        if (c < 0x20)
+                        {
+                            sb.Append("\\u").Append(((int)c).ToString("x4"));
+                        }
+                        else
+                        {
+                            sb.Append(c);
+                        }
+                        break;
+                }
+            }
+            return sb.ToString();
+        }
+
         private static string Truncate(string s, int max)
         {
             if (s == null) return null;
@@ -393,8 +469,9 @@ Add-Type -TypeDefinition $csharp -Language CSharp -ReferencedAssemblies @('Syste
 
 if ($DryRun) {
     Write-Host "DryRun：参数与执行器编译通过，未发起连接。" -ForegroundColor Yellow
-    Write-Host ("计划：{0} 路 × {1}s（含爬坡 {2}s），robot={3}，产物目录 {4}" -f `
-            $Sessions, $DurationSeconds, $RampSeconds, $Robot, $outRoot)
+    $dryMode = if ($Robot) { "ask→TTS，prompt=$Prompt" } else { 'PCM→stop→ASR final' }
+    Write-Host ("计划：{0} 路 × {1}s（含爬坡 {2}s），模式 {3}，产物目录 {4}" -f `
+            $Sessions, $DurationSeconds, $RampSeconds, $dryMode, $outRoot)
     exit 0
 }
 
@@ -424,6 +501,7 @@ $opts.DurationSeconds = $DurationSeconds
 $opts.RampSeconds = $RampSeconds
 $opts.SampleRate = $SampleRate
 $opts.Robot = $Robot
+$opts.Prompt = $Prompt
 $opts.SpeakMs = $SpeakMs
 $opts.AudioMode = $AudioMode
 $opts.TimeoutMs = $TimeoutMs
@@ -513,6 +591,8 @@ $summary = [pscustomobject]@{
     rampSeconds = $RampSeconds
     sampleRate = $SampleRate
     engine = $Engine
+    mode = $(if ($Robot) { 'ask-tts' } else { 'pcm-asr-final' })
+    prompt = $(if ($Robot) { $Prompt } else { $null })
     rounds = $total
     wallSeconds = $wallSeconds
     ok = $okRows.Count
@@ -540,7 +620,10 @@ $md += '# 语音容量影子压测基线（N5 / 语雀 7.7）'
 $md += ''
 $md += "- 生成时间：$($summary.generatedAt)"
 $md += "- 目标端点：``$wsBase``（直连后端，绕开 nginx 粘性约束）"
-$md += "- 规格：$Sessions 路并发 × ${DurationSeconds}s（含爬坡 ${RampSeconds}s），采样率 ${SampleRate}Hz，引擎 $Engine"
+$md += "- 规格：$Sessions 路并发 × ${DurationSeconds}s（含爬坡 ${RampSeconds}s），采样率 ${SampleRate}Hz，引擎 $Engine，模式 $(if ($Robot) { 'ask→TTS' } else { 'PCM→stop→ASR final' })"
+if ($Robot) {
+    $md += "- Ask 文本：$Prompt"
+}
 $md += "- 轮次：$total 轮，成功 $($okRows.Count)，错误 $errorCount，墙钟 ${wallSeconds}s"
 $md += ''
 $md += '| 指标 | 实测 |'
@@ -555,11 +638,17 @@ $md += "| 后端 CPU 均值（全核） | $(if($null -eq $cpuAvg){'—'}else{"${
 $md += "| 后端内存峰值 | $(if($null -eq $memMax){'—'}else{"${memMax}MB"}) |"
 $md += "| 门禁 | $gate $(if($gateReasons.Count -gt 0){'（' + ($gateReasons -join '；') + '）'}else{''}) |"
 $md += ''
-$md += '> 口径：TTFW = 发送 stop（语音段结束）→ 首个 tts_audio；ASR final = stop → asr_final；'
-$md += '> ASR 落后实时率 RTF = 首帧音频→ASR final 耗时 / 音频时长（≥1 表示识别处理跟不上实时）。'
+if ($Robot) {
+    $md += '> 口径：TTFW = 发送 ask 文本 → 首个 tts_audio（确定性 robot/TTS 回合，包含服务端 RAG/LLM/TTS 链路）。'
+    $md += '> 该模式不发送 PCM/stop，因此不产出 ASR final 与 ASR RTF；如需 ASR 容量请使用 -Robot:$false。'
+} else {
+    $md += '> 口径：ASR final 时延 = 发送 stop（语音段结束）→ asr_final；'
+    $md += '> ASR 落后实时率 RTF = 首帧音频→ASR final 耗时 / 音频时长（≥1 表示识别处理跟不上实时）。'
+    $md += '> 该模式不触发 TTS，因此 TTFW 为空；如需 robot/TTS 容量请使用默认 -Robot:$true。'
+}
 $md += '> 扩容建议按"目标路数 = 实测稳定路数 × 2 余量"给出（语雀 7.7）。'
-if ($Engine -eq 'mock') {
-    $md += '> Mock 引擎：后端须设 voice.mock-asr-partial-delay-ms=0，否则逐帧 50ms 模拟延迟会排入 ASR final，TTFW 含 Mock 排队时间。'
+if ($Engine -eq 'mock' -and -not $Robot) {
+    $md += '> Mock ASR：后端须设 voice.mock-asr-partial-delay-ms=0，否则逐帧 50ms 模拟延迟会排入 ASR final，ASR final/RTF 含 Mock 排队时间。'
 }
 $md | Set-Content -Path (Join-Path $outRoot 'voice-baseline.md') -Encoding UTF8
 
