@@ -8,7 +8,8 @@ import ElementUI from 'element-ui'
 import Simulation from '@/views/lawyers/simulation/index.vue'
 import {
   submitCopilotSimulation, getCopilotSimulationProgress,
-  submitRobotSimulation, getRobotSimulationProgress
+  submitRobotSimulation, getRobotSimulationProgress,
+  submitAsrSimulation, getAsrSimulationProgress
 } from '@/api/lawyers/simulation'
 import { createLongTask } from '@/utils/longTask'
 
@@ -16,7 +17,9 @@ jest.mock('@/api/lawyers/simulation', () => ({
   submitCopilotSimulation: jest.fn(),
   getCopilotSimulationProgress: jest.fn(),
   submitRobotSimulation: jest.fn(),
-  getRobotSimulationProgress: jest.fn()
+  getRobotSimulationProgress: jest.fn(),
+  submitAsrSimulation: jest.fn(),
+  getAsrSimulationProgress: jest.fn()
 }))
 
 jest.mock('@/utils/longTask', () => ({
@@ -41,6 +44,52 @@ const report = {
   details: [{ caseId: 'c1', name: '咨询用例', passed: true, passedChecks: 2, totalChecks: 2, checks: [], turns: [] }]
 }
 
+const asrReport = {
+  samplePassRate: 50,
+  avgCerRate: 0.125,
+  passedSamples: 1,
+  totalSamples: 3,
+  skippedSamples: 1,
+  gate: {
+    passed: false,
+    items: [
+      { name: 'maxCerRate', stage: 'S1', status: 'judged', passed: false, actualRate: 0.125, thresholdRate: 0.10, direction: 'down' },
+      { name: 'maxTranscribeFailureRate', stage: 'S1', status: 'skipped', reason: '无音频转写样本，无法计算转写失败率' }
+    ]
+  },
+  details: [
+    {
+      sampleId: 's1',
+      name: '欠薪咨询',
+      skipped: false,
+      passed: false,
+      cer: 0.125,
+      editDistance: 1,
+      refLength: 8,
+      referenceText: '老板拖欠工资',
+      hypothesisText: '老板拖欠工次'
+    },
+    {
+      sampleId: 's2',
+      name: '干净样本',
+      skipped: false,
+      passed: true,
+      cer: 0,
+      editDistance: 0,
+      refLength: 6,
+      referenceText: '申请劳动仲裁',
+      hypothesisText: '申请劳动仲裁'
+    },
+    {
+      sampleId: 's3',
+      name: '音频样本',
+      skipped: true,
+      passed: false,
+      reason: '未配置 hypothesisText 且 ASR 引擎未装配'
+    }
+  ]
+}
+
 function mountPage() {
   const modal = {
     msgError: jest.fn(),
@@ -62,8 +111,10 @@ describe('Simulation 模型评测', () => {
     createLongTask.mockImplementation(() => ({ start: jest.fn(), stop: jest.fn() }))
     submitCopilotSimulation.mockResolvedValue({ taskId: 'task-1', msg: '后台执行中' })
     submitRobotSimulation.mockResolvedValue({ taskId: 'task-2', msg: '后台执行中' })
+    submitAsrSimulation.mockResolvedValue({ taskId: 'task-3', msg: '后台评测中' })
     getCopilotSimulationProgress.mockResolvedValue({ data: { status: 'RUNNING', percent: 40 } })
     getRobotSimulationProgress.mockResolvedValue({ data: { status: 'RUNNING', percent: 30 } })
+    getAsrSimulationProgress.mockResolvedValue({ data: { status: 'RUNNING', percent: 20 } })
   })
 
   test('切换评测类型清空结果并停止轮询', async () => {
@@ -117,6 +168,91 @@ describe('Simulation 模型评测', () => {
 
     expect(submitRobotSimulation).toHaveBeenCalledWith('{"cases":[]}')
     expect(wrapper.vm.task.taskId).toBe('task-2')
+  })
+
+  test('提交 ASR 转写评测并使用 ASR 进度接口轮询', async () => {
+    const { wrapper, modal } = mountPage()
+    wrapper.vm.kind = 'asr'
+    wrapper.vm.casesJson = ' {"samples":[]} '
+
+    wrapper.vm.handleSubmit()
+    await flush()
+
+    expect(submitAsrSimulation).toHaveBeenCalledWith('{"samples":[]}')
+    expect(submitCopilotSimulation).not.toHaveBeenCalled()
+    expect(wrapper.vm.task).toEqual({ taskId: 'task-3', status: 'RUNNING', percent: 0 })
+    expect(modal.notifyTaskStart).toHaveBeenCalledWith('评测任务已提交', '后台评测中')
+
+    const conf = createLongTask.mock.calls[0][0]
+    await conf.fetchProgress()
+
+    expect(getAsrSimulationProgress).toHaveBeenCalledWith('task-3')
+    expect(getCopilotSimulationProgress).not.toHaveBeenCalled()
+    expect(getRobotSimulationProgress).not.toHaveBeenCalled()
+
+    conf.onUpdate({ status: 'SUCCESS', percent: 100, report: asrReport })
+    expect(wrapper.vm.report).toBe(asrReport)
+
+    conf.onDone({ report: asrReport })
+    expect(modal.notifyTaskDone).toHaveBeenCalledWith(
+      'ASR 转写质量评测完成',
+      '平均字错率 12.5%（通过 1/3）'
+    )
+  })
+
+  test('ASR 报告卡片、门禁、样本表和跳过原因正确渲染', async () => {
+    const { wrapper } = mountPage()
+    wrapper.vm.kind = 'asr'
+    wrapper.vm.task = { taskId: 'task-3', status: 'SUCCESS', percent: 100 }
+    wrapper.vm.report = asrReport
+    await wrapper.vm.$nextTick()
+
+    const cards = wrapper.findAll('.sim-card')
+    expect(cards.at(0).text()).toContain('50%')
+    expect(cards.at(0).text()).toContain('样本通过率')
+    expect(cards.at(1).text()).toContain('12.5%')
+    expect(cards.at(1).text()).toContain('平均字错率 CER')
+    expect(cards.at(2).text()).toContain('1/3')
+    expect(cards.at(3).text()).toContain('1')
+
+    const gate = wrapper.find('.sim-gate')
+    expect(gate.text()).toContain('门禁未通过')
+    expect(gate.text()).toContain('maxCerRate（S1）')
+    expect(gate.text()).toContain('实际 12.5% / 门槛 10.0%')
+    expect(gate.text()).toContain('≤ 门槛，越低越好')
+    expect(gate.text()).toContain('跳过')
+    expect(gate.text()).toContain('无音频转写样本，无法计算转写失败率')
+
+    const rows = wrapper.findAll('.sim-table .el-table__body-wrapper tbody tr')
+    expect(rows).toHaveLength(3)
+    const body = wrapper.find('.sim-table .el-table__body-wrapper').text()
+    expect(body).toContain('s1')
+    expect(body).toContain('欠薪咨询')
+    expect(body).toContain('12.5%')
+    expect(body).toContain('1/8')
+    expect(body).toContain('老板拖欠工资')
+    expect(body).toContain('老板拖欠工次')
+    expect(body).toContain('s2')
+    expect(body).toContain('0.0%')
+    expect(body).toContain('0/6')
+    expect(body).toContain('申请劳动仲裁')
+    expect(body).toContain('s3')
+    expect(body).toContain('未配置 hypothesisText 且 ASR 引擎未装配')
+  })
+
+  test('ASR 手动刷新使用 ASR 进度接口并更新报告', async () => {
+    const { wrapper } = mountPage()
+    wrapper.vm.kind = 'asr'
+    wrapper.vm.task = { taskId: 'task-3', status: 'RUNNING' }
+    getAsrSimulationProgress.mockResolvedValue({
+      data: { status: 'SUCCESS', percent: 100, report: asrReport }
+    })
+
+    await wrapper.vm.loadProgress()
+
+    expect(getAsrSimulationProgress).toHaveBeenCalledWith('task-3')
+    expect(wrapper.vm.task.status).toBe('SUCCESS')
+    expect(wrapper.vm.report).toBe(asrReport)
   })
 
   test('长任务回调更新进度、报告与终态通知', async () => {
