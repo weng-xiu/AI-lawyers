@@ -37,6 +37,16 @@ dist/
 nbdist/
 .nb-gradle/
 
+### VS Code ###
+.vscode/*
+!.vscode/extensions.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/settings.shared.json
+
+### MyBatis 插件本地索引 ###
+/.mybatis/
+
 ######################################################################
 # Others
 *.log
