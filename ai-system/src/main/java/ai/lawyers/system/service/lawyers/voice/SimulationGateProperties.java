@@ -8,8 +8,9 @@ import org.springframework.stereotype.Component;
  *
  * <p>按语雀 7.4 三阶段量化门槛逐项配置化，覆盖 S1 质检离线转写（CER / 转写失败率 /
  * 转写耗时比）、S2 Copilot（法条命中率 / 工单有用率）、S3 机器人分流（意图准确率 /
- * 误拦率 / AI 显式告知率）。所有比率为 0~1 量纲，setter 钳制到 [0,1]，
- * 非法配置不会放大成异常值；门槛只写仿真报告、不阻断任务。</p>
+ * 误拦率 / AI 显式告知率）。所有比率为 0~1 量纲，setter 钳制到 [0,1]；
+ * 非有限配置按门禁方向保守回落，避免 NaN/Infinity 污染报告或意外放宽门槛。
+ * 门槛只写仿真报告、不阻断任务。</p>
  *
  * <pre>
  * ai:
@@ -62,7 +63,7 @@ public class SimulationGateProperties
 
     public void setIntentAccuracy(double intentAccuracy)
     {
-        this.intentAccuracy = clamp(intentAccuracy);
+        this.intentAccuracy = clampLowerBound(intentAccuracy);
     }
 
     public double getLawHitRate()
@@ -72,7 +73,7 @@ public class SimulationGateProperties
 
     public void setLawHitRate(double lawHitRate)
     {
-        this.lawHitRate = clamp(lawHitRate);
+        this.lawHitRate = clampLowerBound(lawHitRate);
     }
 
     public double getTicketUsefulRate()
@@ -82,7 +83,7 @@ public class SimulationGateProperties
 
     public void setTicketUsefulRate(double ticketUsefulRate)
     {
-        this.ticketUsefulRate = clamp(ticketUsefulRate);
+        this.ticketUsefulRate = clampLowerBound(ticketUsefulRate);
     }
 
     public double getMaxCerRate()
@@ -92,7 +93,7 @@ public class SimulationGateProperties
 
     public void setMaxCerRate(double maxCerRate)
     {
-        this.maxCerRate = clamp(maxCerRate);
+        this.maxCerRate = clampUpperBound(maxCerRate);
     }
 
     public double getMaxTranscribeFailureRate()
@@ -102,7 +103,7 @@ public class SimulationGateProperties
 
     public void setMaxTranscribeFailureRate(double maxTranscribeFailureRate)
     {
-        this.maxTranscribeFailureRate = clamp(maxTranscribeFailureRate);
+        this.maxTranscribeFailureRate = clampUpperBound(maxTranscribeFailureRate);
     }
 
     public double getMaxTranscribeTimeRatio()
@@ -112,7 +113,7 @@ public class SimulationGateProperties
 
     public void setMaxTranscribeTimeRatio(double maxTranscribeTimeRatio)
     {
-        this.maxTranscribeTimeRatio = clamp(maxTranscribeTimeRatio);
+        this.maxTranscribeTimeRatio = clampUpperBound(maxTranscribeTimeRatio);
     }
 
     public double getMaxFalseBlockRate()
@@ -122,7 +123,7 @@ public class SimulationGateProperties
 
     public void setMaxFalseBlockRate(double maxFalseBlockRate)
     {
-        this.maxFalseBlockRate = clamp(maxFalseBlockRate);
+        this.maxFalseBlockRate = clampUpperBound(maxFalseBlockRate);
     }
 
     public double getAiDisclosureRate()
@@ -132,11 +133,31 @@ public class SimulationGateProperties
 
     public void setAiDisclosureRate(double aiDisclosureRate)
     {
-        this.aiDisclosureRate = clamp(aiDisclosureRate);
+        this.aiDisclosureRate = clampLowerBound(aiDisclosureRate);
     }
 
-    /** 比率钳制到 [0,1]，容错非法配置 */
-    private static double clamp(double v)
+    /** 越高越好的下限阈值：非有限值按最严格的 1 处理 */
+    private static double clampLowerBound(double v)
+    {
+        if (!Double.isFinite(v))
+        {
+            return 1d;
+        }
+        return clampFinite(v);
+    }
+
+    /** 越低越好的上限阈值：非有限值按最严格的 0 处理 */
+    private static double clampUpperBound(double v)
+    {
+        if (!Double.isFinite(v))
+        {
+            return 0d;
+        }
+        return clampFinite(v);
+    }
+
+    /** 有限比率钳制到 [0,1]，容错越界配置 */
+    private static double clampFinite(double v)
     {
         if (v < 0d)
         {
