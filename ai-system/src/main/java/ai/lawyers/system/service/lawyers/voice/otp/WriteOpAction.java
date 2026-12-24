@@ -5,8 +5,9 @@ package ai.lawyers.system.service.lawyers.voice.otp;
  *
  * <p>对应调研报告 6.3-C：L2 短信 OTP 核身解锁的低敏写操作（发短信、预约回访）。
  * 敏感写操作须 L3 声纹（随 #15），不在本白名单。写操作沿用 copilot_actions
- * 的"白名单草稿 + 播报二次确认"模式，模型不直接落库——状态机通过后才由
- * 业务执行器（后续迭代）按 payloadJson 草稿落库。</p>
+ * 的"白名单草稿 + 播报二次确认"模式，模型不直接落库——状态机 CONFIRMED 后由
+ * {@code WriteOpExecutionServiceImpl} 分发到短信/回访执行器按 payloadJson 草稿执行；
+ * 机器人通话事件入口的生产接线仍待后续切片。</p>
  *
  * @author ai-lawyers
  */

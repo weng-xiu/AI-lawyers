@@ -31,8 +31,9 @@ import ai.lawyers.system.service.lawyers.voice.otp.WriteOpState;
  *   <li>核身复用 {@link IOtpService}；连续错码达上限（TOO_MANY_ATTEMPTS）直接终态 REJECTED。</li>
  * </ul>
  *
- * <p>本服务只做状态机与核身编排，不落库、不执行业务动作；
- * {@code complete} 由业务执行器（后续迭代）落库成功后回执调用。</p>
+ * <p>本服务只做状态机与核身编排，不落库、不直接执行业务动作；
+ * {@code complete} 由 {@code WriteOpExecutionServiceImpl} 等执行编排落库/调用外部动作成功后回执。
+ * 当前短信与回访执行器及执行编排单测已具备，机器人通话事件入口的生产接线仍待后续切片。</p>
  *
  * @author ai-lawyers
  */

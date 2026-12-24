@@ -10,7 +10,7 @@
 DELETE FROM sys_role_menu WHERE menu_id IN (3800, 3801, 3802, 3803);
 DELETE FROM sys_menu      WHERE menu_id IN (3800, 3801, 3802, 3803);
 
--- 工单流程配置菜单（前端管理页暂未提供，component 预留）
+-- 工单流程配置菜单（前端管理页 lawyers/callCenter/ticketFlow 已提供；如目标库曾执行早期版本，重跑本幂等脚本即可刷新菜单）
 INSERT INTO sys_menu VALUES('3800', '工单流程配置', '3500', '8', 'ticketFlow', 'lawyers/callCenter/ticketFlow', '', '', 1, 0, 'C', '0', '0', 'lawyers:ticketFlow:list', 'tree-table', 'admin', sysdate(), '', null, '工单流程动作规则配置菜单');
 INSERT INTO sys_menu VALUES('3801', '流程规则查询', '3800', '1', '', '', '', '', 1, 0, 'F', '0', '0', 'lawyers:ticketFlow:query', '#', 'admin', sysdate(), '', null, '');
 INSERT INTO sys_menu VALUES('3802', '流程规则新增', '3800', '2', '', '', '', '', 1, 0, 'F', '0', '0', 'lawyers:ticketFlow:add', '#', 'admin', sysdate(), '', null, '');

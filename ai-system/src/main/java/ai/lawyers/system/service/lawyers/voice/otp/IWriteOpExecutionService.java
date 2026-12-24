@@ -3,8 +3,8 @@ package ai.lawyers.system.service.lawyers.voice.otp;
 /**
  * P3-#12：机器人写操作业务执行编排接口（CONFIRMED 后落库 → complete 回执）。
  *
- * <p>调用时序（机器人通话链路，后续迭代接线）：状态机 {@code confirm(opId)}
- * 返回 CONFIRMED 后调用本接口；也可在自动执行失败后重试。</p>
+ * <p>调用时序：状态机 {@code confirm(opId)} 返回 CONFIRMED 后由执行编排调用本接口；
+ * 也可在自动执行失败后重试。执行器与服务实现已具备，机器人通话事件入口的生产接线待后续切片。</p>
  *
  * @author ai-lawyers
  */
