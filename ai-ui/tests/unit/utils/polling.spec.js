@@ -108,4 +108,76 @@ describe('createPoller', () => {
     expect(fn).toHaveBeenCalledTimes(3)
     poller.stop()
   })
+
+  test('refresh 手动触发一次，且停止后不再触发', () => {
+    const fn = jest.fn(() => Promise.resolve())
+    const poller = createPoller(fn, 1000)
+
+    poller.refresh()
+    expect(fn).not.toHaveBeenCalled()
+
+    poller.start()
+    poller.refresh()
+    expect(fn).toHaveBeenCalledTimes(1)
+
+    poller.stop()
+    poller.refresh()
+    expect(fn).toHaveBeenCalledTimes(1)
+  })
+
+  test('pause 清除周期定时器，resume 后恢复轮询且幂等', () => {
+    const fn = jest.fn(() => {})
+    const poller = createPoller(fn, 1000)
+    poller.start()
+
+    jest.advanceTimersByTime(2000)
+    expect(fn).toHaveBeenCalledTimes(2)
+
+    poller.pause()
+    jest.advanceTimersByTime(5000)
+    expect(fn).toHaveBeenCalledTimes(2)
+
+    poller.resume()
+    poller.resume()
+    jest.advanceTimersByTime(1000)
+    expect(fn).toHaveBeenCalledTimes(3)
+
+    poller.stop()
+  })
+
+  test('pause 后 refresh 仍受运行状态约束，resume 不重复创建定时器', () => {
+    const fn = jest.fn(() => {})
+    const poller = createPoller(fn, 1000)
+    poller.start()
+    poller.pause()
+
+    poller.refresh()
+    expect(fn).toHaveBeenCalledTimes(1)
+
+    poller.resume()
+    poller.resume()
+    jest.advanceTimersByTime(1000)
+    expect(fn).toHaveBeenCalledTimes(2)
+    poller.stop()
+  })
+
+  test('refresh 与定时 tick 共用在途防重入', async () => {
+    let resolveFn
+    const fn = jest.fn(() => new Promise(resolve => { resolveFn = resolve }))
+    const poller = createPoller(fn, 1000)
+    poller.start()
+
+    poller.refresh()
+    expect(fn).toHaveBeenCalledTimes(1)
+
+    poller.refresh()
+    jest.advanceTimersByTime(1000)
+    expect(fn).toHaveBeenCalledTimes(1)
+
+    resolveFn()
+    await flushMicrotasks()
+    poller.refresh()
+    expect(fn).toHaveBeenCalledTimes(2)
+    poller.stop()
+  })
 })
