@@ -29,7 +29,8 @@
 #   4) 基线档建议对齐 P7 口径：-Sessions 50 -DurationSeconds 600 -RampSeconds 60。
 #
 # 门禁：错误率 > -MaxErrorRate（默认 1%）；Robot=true 时 TTFW P95 > -TtfwP95BudgetMs
-# （默认 1200ms，对齐语雀 7.3.3 验收）退出码 1。ASR 落后实时率（RTF=ASR final 耗时/音频时长）
+# （默认 1200ms，对齐语雀 7.3.3 验收）退出码 1。ASR 落后实时率
+# （RTF=首帧音频→asr_final 总耗时/音频时长；asrFinalMs 仅度量 stop→asr_final 段）
 # 只产出不设卡，作为扩容判断依据（RTF ≥1 表示识别处理跟不上实时）。
 # 产物：results\voice-<时间戳>\voice-rounds.csv + voice-summary.json + voice-baseline.md
 param(

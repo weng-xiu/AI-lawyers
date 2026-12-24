@@ -3,7 +3,7 @@ name: PR Gate
 # P2：PR 门禁流水线（后端单测 + 管理端 + 公众端 + 管理端 E2E）
 # 说明：
 #   1. 全部 job 不依赖外部数据库/Redis/Java 服务，前端接口由 Playwright 内置 mock；
-#   2. 压测不在本流水线内（需独立环境与 JMeter 5.6.3），见 perf/README；
+#   2. 压测不在本流水线内（需独立环境与 JMeter 5.6.3），入口见 perf/jmeter/run-loadtest.ps1 与 perf/jmeter/voice-capacity.ps1；
 #   3. 生产构建前如需注入 SIP 密码，请通过仓库 Secrets 传入 build-arg，禁止写入代码。
 
 on:
