@@ -223,11 +223,17 @@ if ($DryRun)
 {
     $sample1 = New-EventJson 'ANSWERED' 1
     $sample2 = New-EventJson 'HANGUP' 2
-    $null = Assert-EventJson $sample1
-    $null = Assert-EventJson $sample2
-    if ((New-EventJson 'ANSWERED' 3 | ConvertFrom-Json).callEvent.sessionId -eq $sample1.callEvent.sessionId)
+    $sample1Object = Assert-EventJson $sample1
+    $sample2Object = Assert-EventJson $sample2
+    $sample3Object = Assert-EventJson (New-EventJson 'ANSWERED' 3)
+    $sample1RepeatObject = Assert-EventJson (New-EventJson 'ANSWERED' 1)
+    if ($sample3Object.callEvent.sessionId -eq $sample1Object.callEvent.sessionId)
     {
         throw 'sessionId 生成校验失败（不同序号必须产生不同会话号）'
+    }
+    if ($sample1RepeatObject.callEvent.sessionId -ne $sample1Object.callEvent.sessionId)
+    {
+        throw 'sessionId 生成校验失败（相同 RunId 与序号必须稳定生成同一会话号）'
     }
     Write-Host "`n[干跑] 消息体校验通过（eventType/callEvent/eventName/sessionId/eventId/timestamp）" -ForegroundColor Green
     Write-Host "[干跑] 字段名 payload，bulk 字节数=$([System.Text.Encoding]::UTF8.GetByteCount($sample1))"
