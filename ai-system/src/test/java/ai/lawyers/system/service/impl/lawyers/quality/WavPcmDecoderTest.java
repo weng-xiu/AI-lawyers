@@ -116,6 +116,38 @@ class WavPcmDecoderTest
     }
 
     @Test
+    void skipsOddLengthChunkUsingPaddingByte()
+    {
+        byte[] data = samples((short) 11);
+        byte[] wav = wavWithOddMetadataChunk(data);
+
+        assertThat(readSamples(WavPcmDecoder.decode(wav).getData())).containsExactly(11);
+    }
+
+    @Test
+    void parsesChunksWhenDataPrecedesFormat()
+    {
+        byte[] data = samples((short) 12, (short) 13);
+        byte[] wav = wavDataBeforeFormat(data);
+
+        WavPcmDecoder.Pcm pcm = WavPcmDecoder.decode(wav);
+
+        assertThat(pcm.getSampleRate()).isEqualTo(16000);
+        assertThat(readSamples(pcm.getData())).containsExactly(12, 13);
+    }
+
+    @Test
+    void stopsWithoutCopyingClaimedDataBeyondBuffer()
+    {
+        byte[] data = samples((short) 14);
+        byte[] wav = wavWithClaimedDataLongerThanBuffer(data, 4);
+
+        assertThatThrownBy(() -> WavPcmDecoder.decode(wav))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("缺少有效 data 块");
+    }
+
+    @Test
     void rejectsTooShortData()
     {
         assertThatThrownBy(() -> WavPcmDecoder.decode(new byte[10]))
@@ -202,6 +234,76 @@ class WavPcmDecoderTest
             buffer.putInt(dataLen);
             buffer.put(data);
         }
+        return buffer.array();
+    }
+
+    private byte[] wavWithOddMetadataChunk(byte[] data)
+    {
+        ByteBuffer buffer = ByteBuffer.allocate(12 + 10 + 24 + 8 + data.length).order(ByteOrder.LITTLE_ENDIAN);
+        buffer.put("RIFF".getBytes(StandardCharsets.US_ASCII));
+        buffer.putInt(4 + 10 + 24 + 8 + data.length);
+
+        buffer.put("WAVE".getBytes(StandardCharsets.US_ASCII));
+
+        buffer.put("LIST".getBytes(StandardCharsets.US_ASCII));
+        buffer.putInt(1);
+        buffer.put((byte) 'X');
+        buffer.put((byte) 0);
+
+        buffer.put("fmt ".getBytes(StandardCharsets.US_ASCII));
+        buffer.putInt(16);
+        buffer.putShort((short) 1);
+        buffer.putShort((short) 1);
+        buffer.putInt(8000);
+        buffer.putInt(16000);
+        buffer.putShort((short) 2);
+        buffer.putShort((short) 16);
+
+        buffer.put("data".getBytes(StandardCharsets.US_ASCII));
+        buffer.putInt(data.length);
+        buffer.put(data);
+        return buffer.array();
+    }
+
+    private byte[] wavDataBeforeFormat(byte[] data)
+    {
+        ByteBuffer buffer = ByteBuffer.allocate(12 + 8 + data.length + 24).order(ByteOrder.LITTLE_ENDIAN);
+        buffer.put("RIFF".getBytes(StandardCharsets.US_ASCII));
+        buffer.putInt(4 + 8 + data.length + 24);
+        buffer.put("WAVE".getBytes(StandardCharsets.US_ASCII));
+
+        buffer.put("data".getBytes(StandardCharsets.US_ASCII));
+        buffer.putInt(data.length);
+        buffer.put(data);
+
+        buffer.put("fmt ".getBytes(StandardCharsets.US_ASCII));
+        buffer.putInt(16);
+        buffer.putShort((short) 1);
+        buffer.putShort((short) 1);
+        buffer.putInt(16000);
+        buffer.putInt(32000);
+        buffer.putShort((short) 2);
+        buffer.putShort((short) 16);
+        return buffer.array();
+    }
+
+    private byte[] wavWithClaimedDataLongerThanBuffer(byte[] actualData, int claimedDataLength)
+    {
+        ByteBuffer buffer = ByteBuffer.allocate(44 + actualData.length).order(ByteOrder.LITTLE_ENDIAN);
+        buffer.put("RIFF".getBytes(StandardCharsets.US_ASCII));
+        buffer.putInt(36 + actualData.length);
+        buffer.put("WAVE".getBytes(StandardCharsets.US_ASCII));
+        buffer.put("fmt ".getBytes(StandardCharsets.US_ASCII));
+        buffer.putInt(16);
+        buffer.putShort((short) 1);
+        buffer.putShort((short) 1);
+        buffer.putInt(8000);
+        buffer.putInt(16000);
+        buffer.putShort((short) 2);
+        buffer.putShort((short) 16);
+        buffer.put("data".getBytes(StandardCharsets.US_ASCII));
+        buffer.putInt(claimedDataLength);
+        buffer.put(actualData);
         return buffer.array();
     }
 

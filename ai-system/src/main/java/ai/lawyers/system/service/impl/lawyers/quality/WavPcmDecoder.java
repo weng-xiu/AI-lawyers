@@ -155,7 +155,7 @@ public final class WavPcmDecoder
             String id = ascii(wav, pos, 4);
             long size = u32(wav, pos + 4);
             int body = pos + 8;
-            if (size < 0 || body > wav.length)
+            if (size < 0 || body > wav.length || size > (long) wav.length - body)
             {
                 break;
             }
