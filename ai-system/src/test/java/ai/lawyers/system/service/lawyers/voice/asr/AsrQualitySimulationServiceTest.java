@@ -237,17 +237,53 @@ class AsrQualitySimulationServiceTest
     void wavDurationMs_parsesStandardPcmHeader()
     {
         // byteRate=32000B/s、data=32000B → 时长 1000ms
-        assertEquals(1000, AsrQualitySimulationService.wavDurationMs(wavHeader(32000, 32000)));
+        assertEquals(1000, AsrQualitySimulationService.wavDurationMs(wavWithData(32000, 32000)));
         // 半秒：data=16000B
-        assertEquals(500, AsrQualitySimulationService.wavDurationMs(wavHeader(32000, 16000)));
+        assertEquals(500, AsrQualitySimulationService.wavDurationMs(wavWithData(32000, 16000)));
         // 非 WAV / 过短 / data 为 0 一律返回 0
         assertEquals(0, AsrQualitySimulationService.wavDurationMs(new byte[] {1, 2, 3}));
         assertEquals(0, AsrQualitySimulationService.wavDurationMs(null));
-        assertEquals(0, AsrQualitySimulationService.wavDurationMs(wavHeader(32000, 0)));
+        assertEquals(0, AsrQualitySimulationService.wavDurationMs(wavWithData(32000, 0)));
+        assertEquals(0, AsrQualitySimulationService.wavDurationMs(wavWithBadMagic(32000, 16)));
     }
 
-    /** 构造 44 字节标准 PCM WAV 头（不含音频数据） */
-    private static byte[] wavHeader(int byteRate, int dataSize)
+    @Test
+    void wavDurationMs_rejectsTruncatedDataLengthBeyondBuffer()
+    {
+        // 44 字节头声明 100 字节 data，但文件在 data 头后结束：损坏/截断 WAV 不得虚高时长
+        byte[] truncated = wavHeaderOnly(32000, 100);
+        assertEquals(0, AsrQualitySimulationService.wavDurationMs(truncated));
+    }
+
+    @Test
+    void wavDurationMs_skipsOddMetadataChunkBeforeFormat()
+    {
+        byte[] wav = wavWithOddMetadataBeforeFormat(32000, 16000);
+        assertEquals(500, AsrQualitySimulationService.wavDurationMs(wav));
+    }
+
+    @Test
+    void wavDurationMs_parsesWhenDataPrecedesFormat()
+    {
+        byte[] wav = wavWithDataBeforeFormat(32000, 16000);
+        assertEquals(500, AsrQualitySimulationService.wavDurationMs(wav));
+    }
+
+    /** 构造带实际 data 字节的标准 PCM WAV */
+    private static byte[] wavWithData(int byteRate, int dataSize)
+    {
+        byte[] wav = wavHeaderOnly(byteRate, dataSize);
+        if (dataSize > 0)
+        {
+            byte[] result = new byte[wav.length + dataSize];
+            System.arraycopy(wav, 0, result, 0, wav.length);
+            return result;
+        }
+        return wav;
+    }
+
+    /** 构造 44 字节标准 PCM WAV 头（dataSize 仅写入头声明，不附带 data 体） */
+    private static byte[] wavHeaderOnly(int byteRate, int dataSize)
     {
         ByteBuffer b = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN);
         b.put("RIFF".getBytes(StandardCharsets.US_ASCII));
@@ -264,6 +300,64 @@ class AsrQualitySimulationServiceTest
         b.put("data".getBytes(StandardCharsets.US_ASCII));
         b.putInt(dataSize);
         return b.array();
+    }
+
+    private static byte[] wavWithBadMagic(int byteRate, int dataSize)
+    {
+        byte[] wav = wavWithData(byteRate, dataSize);
+        wav[0] = 'X';
+        return wav;
+    }
+
+    /** RIFF/WAVE 后先放一个奇数长度 LIST 块（含 padding），再放 fmt 与 data */
+    private static byte[] wavWithOddMetadataBeforeFormat(int byteRate, int dataSize)
+    {
+        int metadataBlockLength = 10; // id(4)+size(4)+body(1)+padding(1)
+        ByteBuffer b = ByteBuffer.allocate(12 + metadataBlockLength + 24 + 8 + dataSize)
+                .order(ByteOrder.LITTLE_ENDIAN);
+        b.put("RIFF".getBytes(StandardCharsets.US_ASCII));
+        b.putInt(4 + metadataBlockLength + 24 + 8 + dataSize);
+        b.put("WAVE".getBytes(StandardCharsets.US_ASCII));
+
+        b.put("LIST".getBytes(StandardCharsets.US_ASCII));
+        b.putInt(1);
+        b.put((byte) 'X');
+        b.put((byte) 0);
+
+        putFmtChunk(b, byteRate);
+
+        b.put("data".getBytes(StandardCharsets.US_ASCII));
+        b.putInt(dataSize);
+        b.put(new byte[dataSize]);
+        return b.array();
+    }
+
+    /** data 块位于 fmt 之前，验证遍历不会在首个 data 块提前结束 */
+    private static byte[] wavWithDataBeforeFormat(int byteRate, int dataSize)
+    {
+        ByteBuffer b = ByteBuffer.allocate(12 + 8 + dataSize + 24).order(ByteOrder.LITTLE_ENDIAN);
+        b.put("RIFF".getBytes(StandardCharsets.US_ASCII));
+        b.putInt(4 + 8 + dataSize + 24);
+        b.put("WAVE".getBytes(StandardCharsets.US_ASCII));
+
+        b.put("data".getBytes(StandardCharsets.US_ASCII));
+        b.putInt(dataSize);
+        b.put(new byte[dataSize]);
+
+        putFmtChunk(b, byteRate);
+        return b.array();
+    }
+
+    private static void putFmtChunk(ByteBuffer b, int byteRate)
+    {
+        b.put("fmt ".getBytes(StandardCharsets.US_ASCII));
+        b.putInt(16);
+        b.putShort((short) 1);
+        b.putShort((short) 1);
+        b.putInt(16000);
+        b.putInt(byteRate);
+        b.putShort((short) 2);
+        b.putShort((short) 16);
     }
 
     @Test

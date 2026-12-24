@@ -310,7 +310,13 @@ public class AsrQualitySimulationService
         {
             String chunkId = new String(wav, pos, 4, StandardCharsets.US_ASCII);
             long chunkSize = readLe32(wav, pos + 4);
-            if ("fmt ".equals(chunkId) && pos + 20 <= wav.length)
+            int body = pos + 8;
+            if (chunkSize < 0L || body > wav.length || chunkSize > (long) wav.length - body)
+            {
+                // 损坏/截断头：声明长度超出当前缓冲区，不能据此计算时长
+                return 0;
+            }
+            if ("fmt ".equals(chunkId) && chunkSize >= 16L)
             {
                 // fmt 块数据：audioFormat(2)+channels(2)+sampleRate(4)+byteRate(4)
                 byteRate = readLe32(wav, pos + 16);
@@ -318,15 +324,9 @@ public class AsrQualitySimulationService
             else if ("data".equals(chunkId))
             {
                 dataSize = chunkSize;
-                break;
-            }
-            // 损坏头保护：中间块长超出文件即无法按块游走，直接放弃解析
-            if (chunkSize > wav.length)
-            {
-                return 0;
             }
             // 块按偶数字节对齐（奇数长度末尾补 1 字节）
-            pos += 8 + (int) chunkSize + (int) (chunkSize % 2);
+            pos = (int) ((long) body + chunkSize + (chunkSize & 1L));
         }
         if (byteRate <= 0L || dataSize <= 0L)
         {
