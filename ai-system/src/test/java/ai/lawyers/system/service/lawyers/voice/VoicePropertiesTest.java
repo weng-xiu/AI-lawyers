@@ -22,11 +22,27 @@ class VoicePropertiesTest
         assertThat(props.getDashscopeSampleRate()).isEqualTo(16000);
         assertThat(props.getAsrLanguage()).isEqualTo("zh");
         assertThat(props.getCantoneseAsrLanguage()).isEqualTo("yue");
+        assertThat(props.getMockAsrPartialDelayMs()).isEqualTo(50L);
         assertThat(props.isVadEnabled()).isTrue();
         assertThat(props.isVadShadowEnabled()).isFalse();
         assertThat(props.getVadShadowThreshold()).isEqualTo(0.5f);
         assertThat(props.getVadShadowSessionSampleRate()).isZero();
         assertThat(props.getVadShadowModelPath()).isEqualTo("models/silero_vad_int8.onnx");
+    }
+
+    @Test
+    void MockAsr延迟不允许负数()
+    {
+        VoiceProperties props = new VoiceProperties();
+
+        props.setMockAsrPartialDelayMs(-10L);
+        assertThat(props.getMockAsrPartialDelayMs()).isZero();
+
+        props.setMockAsrPartialDelayMs(0L);
+        assertThat(props.getMockAsrPartialDelayMs()).isZero();
+
+        props.setMockAsrPartialDelayMs(25L);
+        assertThat(props.getMockAsrPartialDelayMs()).isEqualTo(25L);
     }
 
     @Test

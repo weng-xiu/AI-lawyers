@@ -66,4 +66,20 @@ class AmiEventParserTest
         assertThat(event.get("Variable")).isEqualTo("AI_CALL_UUID");
         assertThat(event.get("Value")).isEqualTo("uuid-abc");
     }
+
+    @Test
+    void parsesCrlfBlocksAndKeepsFirstDuplicateHeader()
+    {
+        AmiEvent event = AmiEventParser.parse(
+                "Event: Newchannel\r\n"
+                        + "Uniqueid: first-id\r\n"
+                        + "Uniqueid: second-id\r\n"
+                        + "Empty-Value:\r\n"
+                        + "\r\n");
+
+        assertThat(event).isNotNull();
+        assertThat(event.getName()).isEqualTo("Newchannel");
+        assertThat(event.get("Uniqueid")).isEqualTo("first-id");
+        assertThat(event.get("Empty-Value")).isEqualTo("");
+    }
 }
