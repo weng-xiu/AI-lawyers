@@ -1,7 +1,21 @@
 # AI律师话务系统
 
-> 基于RuoYi-Vue二次开发的智能法律热线话务平台（聚焦呼叫中心核心能力）
+> 基于 RuoYi-Vue 二次开发的智能法律热线话务平台（聚焦呼叫中心核心能力）
 
+![Java 17](https://img.shields.io/badge/Java-17-orange)
+![Spring Boot 3.2](https://img.shields.io/badge/Spring%20Boot-3.2-brightgreen)
+![Vue 2.6](https://img.shields.io/badge/Vue-2.6-42b883)
+![Element UI](https://img.shields.io/badge/Element%20UI-2.15-409eff)
+![MySQL 8.0](https://img.shields.io/badge/MySQL-8.0-00758f)
+![Redis 7](https://img.shields.io/badge/Redis-7-dc382d)
+![FreeSWITCH](https://img.shields.io/badge/FreeSWITCH-1.10-8a2be2)
+![License MIT](https://img.shields.io/badge/License-MIT-yellow)
+
+**快速入口**：[项目简介](#一项目简介) · [技术选型](#三技术选型) · [快速部署](#六快速部署) · [本地呼入呼出调试](#七本地呼入呼出调试) · [文档索引](#十文档索引)
+
+> 📌 业务设计与验收文档以语雀知识库为准（见[第十章](#十文档索引)）；本 README 聚焦本地开发、部署与联调。
+
+---
 
 ## 一、项目简介
 
@@ -28,15 +42,18 @@ AI律师话务系统是一套面向公共法律服务热线的**专业呼叫中�
 
 | 层次 | 技术选型 | 说明 |
 |------|----------|------|
-| 后端框架 | Spring Boot + Spring Security | 提供RESTful API与安全认证 |
-| ORM | MyBatis + PageHelper | 数据访问与分页 |
-| 前端 | Vue 2 + Element UI | 坐席工作台与管理后台UI |
+| 后端框架 | Spring Boot 3.2.12 + Spring Security（JDK 17） | 提供 RESTful API 与安全认证，Maven 多模块（ai-admin/framework/system/common/quartz/generator） |
+| ORM | MyBatis + PageHelper + Druid（druid-spring-boot-3-starter） | 数据访问、分页与连接池监控 |
+| 管理端前端 | Vue 2.6 + Element UI 2.15 + Vuex/Vue Router + JsSIP | 坐席工作台与管理后台，内置浏览器 WebRTC 软电话 |
+| 公众端前端 | Vue 2.6 + Element UI（aiuser-ui） | 当事人门户，含适老专区与 axe/Playwright 无障碍门禁 |
 | 工作流 | 自研状态机 + SLA 策略 + 配置化流程 DSL | 工单流转支持管理端可视化编排与发布前校验；Flowable 未引入 |
-| 语音网关 | SIP协议（FreeSWITCH / Asterisk） | 电话接入与呼叫控制 |
-| 语音识别 | ASR（阿里 DashScope / Whisper 兼容端点） | 实时转写通话内容（科大讯飞未接入） |
-| 语音合成 | TTS | 自动播报IVR提示 |
-| 数据库 | MySQL + Redis | 业务数据存储与缓存 |
-| 实时通信 | WebSocket | 坐席状态同步、来电弹屏 |
+| 语音网关 | SIP 协议（FreeSWITCH 1.10 / Asterisk）+ ESL/AMI | 电话接入、呼叫控制与事件订阅 |
+| 语音识别 | 流式 ASR：阿里 DashScope `paraformer-realtime-v2` / OpenAI 兼容端点 / Mock；离线质检转写走 Whisper 兼容接口 | 实时转写通话内容（科大讯飞未接入） |
+| 语音合成 | 流式 TTS：DashScope `cosyvoice-v1` / 内网 CosyVoice 2（OpenAI 兼容）/ Mock | IVR 与机器人语音播报 |
+| 数据库 | MySQL 8.0 + Redis 7 | 业务数据存储、缓存、分布式锁与 Stream 事件队列 |
+| 实时通信 | WebSocket（含 `/ws/voice`、`/ws/call`） | 坐席状态同步、来电弹屏、实时语音 |
+| 可观测性 | Actuator + Prometheus + Grafana（`deploy/monitoring`） | 进程/业务指标与语音 SLO |
+| 测试 | JUnit 5 + Mockito、Jest、Playwright（E2E/视觉/无障碍）、JMeter | 后端单测、前端单测、40 页视觉回归与容量压测 |
 
 
 ## 四、系统架构
@@ -126,15 +143,55 @@ AI律师话务系统是一套面向公共法律服务热线的**专业呼叫中�
 
 ## 六、快速部署
 
-### 6.1 环境要求
+### 6.0 方式一：Docker Compose 一键部署（推荐）
 
-- JDK 17（Spring Boot 3.2，最低 17，不再支持 JDK 8）
-- MySQL 8.0（容器镜像 mysql:8.0；基线脚本按 MySQL 8 导出）
-- Redis 6.0+（容器镜像 redis:7-alpine）
-- Node.js 16+
-- FreeSWITCH 1.10+（或 Asterisk）
+仓库已提供全容器化编排 `deploy/docker-compose.yml`，一条命令拉起 **MySQL 8.0 + Redis 7 + FreeSWITCH 1.10 + 后端 + 管理端前端 + 公众端前端**，数据库由全量基线 `deploy/docker/mysql/init/01-init.sql` 自动初始化（含表结构与种子数据，无需手工导 SQL）。
 
-### 6.2 数据库初始化
+前置要求：已安装并启动 **Docker** 与 **Docker Compose v2**（Windows / macOS 安装 Docker Desktop 即可）。
+
+```powershell
+# Windows（PowerShell，仓库根目录执行）
+powershell -ExecutionPolicy Bypass -File deploy\deploy.ps1
+```
+
+```bash
+# Linux / macOS
+chmod +x deploy/deploy.sh
+./deploy/deploy.sh
+```
+
+常用参数：
+
+| 参数 | 说明 |
+|------|------|
+| 无参 | 用仓库基线 `01-init.sql` 初始化，构建镜像并启动 |
+| `-NoBuild` / `--no-build` | 跳过镜像构建（镜像已存在时加速重启） |
+| `-DumpFromLocal` / `--dump-from-local` | 从本机已有的 `ai-law` 库导出覆盖基线（迁移场景，谨慎使用） |
+
+启动后的服务与端口：
+
+| 服务 | 地址 / 端口 | 说明 |
+|------|-------------|------|
+| 管理端前端（ai-ui） | http://localhost/ （80）、https://localhost/（443） | 坐席工作台与管理后台，默认 `admin/admin123` |
+| 公众端前端（aiuser-ui） | http://localhost:8082/ 、https://localhost:8443/ | 公众/当事人门户 |
+| 后端 API | 容器内 8080；健康探针 8081（`/actuator/health/readiness`） | 由 Nginx 反代，宿主不直接暴露 8080 |
+| MySQL | 容器内 3306（默认 root/root，仅编排内网） | 库名 `ai-law`，业务账号 `ai_law` |
+| FreeSWITCH | 5060 UDP/TCP、5066 WS、8021 ESL、16384-16484 UDP（RTP） | 分机 1003～1006 |
+
+生产部署前**务必**复制 `deploy/.env.example` 为 `deploy/.env`，替换所有 `CHANGE_ME_*` 占位密钥与域名（`APP_SECRET_KEY`、`CALL_PBX_MEDIA_AUTH_KEY`、`VUE_APP_SIP_PASSWORD`、`TLS_SERVER_NAME` 等）；`APP_SECURITY_GUARD=true` 时 `deploy/preflight-prod.sh` 会在启动前强制校验弱口令与空密钥。
+
+> 想用裸机 / IDE 方式开发调试，继续看下面的 6.1～6.5。
+
+### 6.1 方式二：本地裸机开发环境要求
+
+- **JDK 17**（Spring Boot 3.2.12，最低 17，不再支持 JDK 8）
+- **Maven 3.8+**
+- **MySQL 8.0**（容器镜像 `mysql:8.0`；基线脚本按 MySQL 8 导出）
+- **Redis 6.0+**（容器镜像 `redis:7-alpine`）
+- **Node.js 16+**（前端 Vue CLI 4 / Vue 2.6；建议 16 或 18）
+- **FreeSWITCH 1.10+**（或 Asterisk；仅话务联调需要，纯后台开发可暂不启动）
+
+### 6.2 数据库初始化（裸机）
 
 ```bash
 # 创建数据库（库名用连字符 ai-law，SQL 中需反引号引用；业务账号名用下划线 ai_law）
@@ -237,13 +294,59 @@ call:
 
 ### 6.5 前端启动
 
+仓库包含两个前端工程，按需启动：
+
+| 工程 | 定位 | 启动端口（dev） |
+|------|------|----------------|
+| `ai-ui` | 坐席工作台 + 管理后台 | `http://localhost/`（端口 80） |
+| `aiuser-ui` | 公众/当事人门户（含适老与无障碍） | `http://localhost:81/`（端口 81） |
+
 ```bash
+# 管理端（坐席/管理员）
 cd ai-ui
 npm install
 npm run dev
 ```
 
-访问 `http://localhost/`（或 `http://localhost:80/`），默认账号 **admin/admin123**。
+```bash
+# 公众端（另开一个终端）
+cd aiuser-ui
+npm install
+npm run dev
+```
+
+管理端访问 `http://localhost/`，默认账号 **admin/admin123**；坐席联调使用律师账号 **zhangls/123456**（工号 102、分机 1003，见[第七章](#七本地呼入呼出调试)）。
+
+> 端口可通过环境变量 `port` / `npm_config_port` 覆盖；两个前端的 `/dev-api` 代理默认指向本地后端 `http://localhost:8080`，可在各自 `vue.config.js` 中调整。
+
+### 6.6 常用构建与测试命令
+
+```bash
+# 后端全量编译打包（跳过测试）
+mvn clean install -DskipTests
+
+# 后端全量测试（JUnit5 + Mockito，含覆盖率棘轮）
+mvn test
+
+# 管理端前端
+cd ai-ui
+npm run dev          # 本地开发
+npm run build:prod   # 生产构建
+npm run test:unit    # Jest 单测
+
+# 公众端前端
+cd aiuser-ui
+npm run dev
+npm run test:unit
+npm run test:a11y    # Playwright + axe 无障碍门禁
+
+# 容量压测（独立压测库，禁止生产；详见 perf/jmeter 与语雀 P7 文档）
+powershell -File perf/jmeter/run-loadtest.ps1 -Scenario all -Tier 1
+# 语音 /ws/voice 容量基线（默认 50 路、120s，mock 引擎）
+powershell -File perf/jmeter/voice-capacity.ps1 -Sessions 50 -DurationSeconds 120 -Engine mock
+```
+
+> 压测前置：关闭验证码、用 `perf/sql/p1-prep-perf-data.sql` 预置坐席与话单池、ASR/TTS 保持 mock；压测后按脚本说明清理造数并还原开关。
 
 ---
 
@@ -390,6 +493,22 @@ fs_cli -x "events plain CHANNEL_CREATE CHANNEL_ANSWER CHANNEL_HANGUP"
 | 优化方向调研报告 V1.0 | https://www.yuque.com/wengxiulin/gp6u6a/rqccg6dw32l9ab63 |
 | 代码结构盘点与优化规划 V1.0 | https://www.yuque.com/wengxiulin/gp6u6a/mmv876ixargouhul |
 | 容量基线与压测常态化 P7 | https://www.yuque.com/wengxiulin/gp6u6a/rwl70gi4qca4bh8n |
-| 下一步开发计划 V1.0 | https://www.yuque.com/wengxiulin/gp6u6a/next-dev-plan-v1 |
+| 下一步开发计划 V1.2 | https://www.yuque.com/wengxiulin/gp6u6a/next-dev-plan-v1 |
+| 7.12 待决策项材料（ASR/TTS/备案/声纹/容量） | https://www.yuque.com/wengxiulin/gp6u6a/ai-lawyer-712-decision-brief |
 
 > 自 2026-11-11 起语雀为业务文档唯一维护源，本地 `doc/` 已移除；仓库仅保留部署开发 README、子工程说明和代码内注释，不维护独立业务文档正文。
+
+---
+
+## 十一、当前状态与待办边界
+
+当前代码侧能力已基本就绪，**未完成项主要集中在真实环境验收与外部依赖，而非功能开发**。截至 2026-12 的语雀台账，与本仓库相关的开放项：
+
+- **P1 首轮容量压测未执行**：脚本与造数 SQL 已就绪（`perf/jmeter/`、`perf/sql/p1-prep-perf-data.sql`），缺独立压测环境与 `results/` 基线产物；禁止在生产压测。
+- **五项决策待确认**：ASR 路线、TTS 供应商与音色、算法备案、声纹边界、语音容量目标（见上方「7.12 待决策项材料」）。
+- **P3 生产安全待预发实测签字**：回调验签、ESL/AMI 口令、短信上行/媒体 fork 密钥、默认管理员与 SIP 密码等，代码与 `preflight-prod.sh` 已就绪，需预发环境逐项验证；生产环境变量见 `deploy/.env.example`。
+- **P5 质量补网**：自动化测试已收口，剩 NVDA 真实读屏人工签字与发版前 40 页视觉回归人工确认。
+- **P6 现场项**：真实域名/证书、FreeSWITCH 的 vars/acl/sip_profiles/dialplan 纳管、存量库菜单 ID 对账、上线 SQL 顺序空库演练。
+- **P7 外部开量**：真实 ASR/TTS/LLM 与 PBX 下行媒体、双声道录音 FreeSWITCH 改造、机器人写操作确认帧与短信通道、微信渠道凭证、信创数据库试用镜像回归。
+
+> 详细台账以语雀「HMC开源」知识库为准；本 README 不维护逐项施工记录。
