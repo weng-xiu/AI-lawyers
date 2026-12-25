@@ -5,6 +5,7 @@
  * 401/500/601 错误分级与通用下载行为，这些是所有页面请求的公共链路。
  */
 import service, { download, isRelogin } from '@/utils/request'
+import store from '@/store'
 import { getToken } from '@/utils/auth'
 import cache from '@/plugins/cache'
 import { saveAs } from 'file-saver'
@@ -40,6 +41,7 @@ jest.mock('element-ui', () => {
 })
 
 const requestHandler = service.interceptors.request.handlers[0].fulfilled
+const requestError = service.interceptors.request.handlers[0].rejected
 const responseHandler = service.interceptors.response.handlers[0].fulfilled
 const responseError = service.interceptors.response.handlers[0].rejected
 
@@ -95,6 +97,24 @@ describe('请求拦截器', () => {
     const second = await requestHandler({ ...config, headers: { repeatSubmit: false } })
     expect(second).toMatchObject({ method: 'post', url: '/save' })
   })
+
+  test('请求体超过 5MB 时跳过防重复提交快照，避免本地存储膨胀', async () => {
+    getToken.mockReturnValue(null)
+    const largeData = { content: 'a'.repeat(5 * 1024 * 1024) }
+    const config = { method: 'post', url: '/large', data: largeData, headers: {} }
+
+    const result = await requestHandler(config)
+
+    expect(result).toBe(config)
+    expect(cache.session.setJSON).toHaveBeenCalledTimes(1)
+    expect(cache.session.setJSON).toHaveBeenLastCalledWith('sessionObj', '')
+  })
+
+  test('请求拦截器错误继续向下游拒绝，而不是吞成 undefined', async () => {
+    const error = new Error('request setup failed')
+
+    await expect(requestError(error)).rejects.toBe(error)
+  })
 })
 
 describe('响应拦截器', () => {
@@ -122,6 +142,31 @@ describe('响应拦截器', () => {
     expect(isRelogin.show).toBe(true)
     expect(MessageBox.confirm).toHaveBeenCalled()
     isRelogin.show = false
+  })
+
+  test('401 确认重新登录后派发登出并跳转首页', async () => {
+    delete window.location
+    window.location = { href: '' }
+    MessageBox.confirm.mockResolvedValue()
+
+    await expect(responseHandler({ data: { code: 401 }, request: {} }))
+      .rejects.toBe('无效的会话，或者会话已过期，请重新登录。')
+
+    expect(MessageBox.confirm).toHaveBeenCalledTimes(1)
+    expect(store.dispatch).toHaveBeenCalledWith('LogOut')
+    await Promise.resolve()
+    expect(window.location.href).toBe('/index')
+  })
+
+  test('401 取消重新登录时仅复位弹窗状态', async () => {
+    MessageBox.confirm.mockRejectedValue(new Error('cancel'))
+
+    await expect(responseHandler({ data: { code: 401 }, request: {} }))
+      .rejects.toBe('无效的会话，或者会话已过期，请重新登录。')
+
+    await Promise.resolve()
+    expect(store.dispatch).not.toHaveBeenCalled()
+    expect(isRelogin.show).toBe(false)
   })
 
   test('500 使用错误提示气泡并拒绝', async () => {
